@@ -2,7 +2,7 @@
 import { useEffect, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { ArrowRight, Check, Lock, Mail, Phone, User } from "lucide-react";
+import { ArrowRight, Building2, Check, Lock, Mail, Phone, User } from "lucide-react";
 import { api } from "@/lib/api";
 import {
   AuthField, AuthShell, Brand, GoogleG, NAME_MAX, PasswordMeter, checkConfirm, checkEmail, checkName, checkNewPassword, homeFor,
@@ -16,7 +16,11 @@ export default function SignupPage() {
   const [password, setPassword] = useState("");
   const [confirm, setConfirm] = useState("");
   const [agree, setAgree] = useState(false);
-  const [touched, setTouched] = useState({ name: false, email: false, phone: false, password: false, confirm: false, agree: false });
+  const [admins, setAdmins] = useState<{ id: number; name: string; business: string }[]>([]);
+  const [adminQuery, setAdminQuery] = useState("");
+  const [adminId, setAdminId] = useState<number | null>(null);
+  const [adminOpen, setAdminOpen] = useState(false);
+  const [touched, setTouched] = useState({ name: false, email: false, phone: false, admin: false, password: false, confirm: false, agree: false });
   const [error, setError] = useState("");
   const [done, setDone] = useState("");
   const [loading, setLoading] = useState(false);
@@ -25,23 +29,34 @@ export default function SignupPage() {
     api<{ role?: string; admin_role?: string }>("/auth/me").then((u) => router.replace(homeFor(u.role, u.admin_role))).catch(() => {});
   }, [router]);
 
+  useEffect(() => {
+    api<{ admins: { id: number; name: string; business: string }[] }>("/auth/signup/admins")
+      .then((r) => setAdmins(r.admins || [])).catch(() => setAdmins([]));
+  }, []);
+  const adminLabel = (a: { name: string; business: string }) => (a.business ? `${a.name} (${a.business})` : a.name);
+  const q = adminQuery.trim().toLowerCase();
+  const adminMatches = admins.filter((a) => !q || adminLabel(a).toLowerCase().includes(q)).slice(0, 8);
+
   const phoneDigits = phone.replace(/\D/g, "").length;
   const phoneCheck = !phone.trim() ? { ok: false, msg: "Phone number is required." }
     : phoneDigits < 7 || phoneDigits > 15 || /[^\d\s+()-]/.test(phone) ? { ok: false, msg: "Enter 7 to 15 digits, for example +91 98765 43210." }
     : { ok: true, msg: "Looks good" };
-  const c = { name: checkName(name), email: checkEmail(email), phone: phoneCheck, password: checkNewPassword(password), confirm: checkConfirm(password, confirm) };
-  const allOk = c.name.ok && c.email.ok && c.phone.ok && c.password.ok && c.confirm.ok && agree;
+  const adminCheck = admins.length === 0 ? { ok: true, msg: "" }
+    : adminId ? { ok: true, msg: "Your account will be under this admin." }
+    : { ok: false, msg: "Choose your admin (the business that gave you access) from the list." };
+  const c = { name: checkName(name), email: checkEmail(email), phone: phoneCheck, admin: adminCheck, password: checkNewPassword(password), confirm: checkConfirm(password, confirm) };
+  const allOk = c.name.ok && c.email.ok && c.phone.ok && c.admin.ok && c.password.ok && c.confirm.ok && agree;
   const touch = (k: keyof typeof touched) => setTouched((t) => ({ ...t, [k]: true }));
 
   async function onSubmit(e: React.FormEvent) {
     e.preventDefault();
     setError("");
-    setTouched({ name: true, email: true, phone: true, password: true, confirm: true, agree: true });
+    setTouched({ name: true, email: true, phone: true, admin: true, password: true, confirm: true, agree: true });
     if (!allOk) return; // the red messages under the fields say what to fix
     setLoading(true);
     try {
       const r = await api<{ user?: { role?: string; admin_role?: string }; pending?: boolean; message?: string }>("/auth/signup", {
-        method: "POST", body: JSON.stringify({ name: name.trim().replace(/\s+/g, " "), email: email.trim().toLowerCase(), phone: phone.trim(), password }),
+        method: "POST", body: JSON.stringify({ name: name.trim().replace(/\s+/g, " "), email: email.trim().toLowerCase(), phone: phone.trim(), password, admin_id: adminId }),
       });
       if (r.pending) setDone(r.message || "Your account was created and is waiting for approval.");
       else router.replace(homeFor(r.user?.role, r.user?.admin_role));
@@ -89,6 +104,30 @@ export default function SignupPage() {
         <AuthField icon={Phone} id="phone" type="tel" value={phone} placeholder="Phone number (with country code)" autoComplete="tel" aria-label="Phone number"
           onChange={(e) => { setPhone(e.target.value); touch("phone"); }}
           check={c.phone} show={touched.phone} />
+        {admins.length > 0 && (
+          <div className="relative">
+            <AuthField icon={Building2} id="admin" value={adminQuery} placeholder="Your admin (type to search)" autoComplete="off"
+              aria-label="Your admin" role="combobox" aria-expanded={adminOpen} aria-controls="admin-list"
+              onFocus={() => setAdminOpen(true)} onBlur={() => setTimeout(() => setAdminOpen(false), 150)}
+              onChange={(e) => { setAdminQuery(e.target.value); setAdminId(null); setAdminOpen(true); touch("admin"); }}
+              check={c.admin} show={touched.admin} />
+            {adminOpen && (
+              <ul id="admin-list" role="listbox"
+                className="absolute left-0 right-0 top-[3.6rem] z-20 max-h-64 overflow-auto rounded-xl border border-slate-500/40 bg-slate-900/95 p-1 shadow-xl">
+                {adminMatches.length === 0 && <li className="px-3 py-2 text-sm text-slate-300">No admin matches “{adminQuery}”.</li>}
+                {adminMatches.map((a) => (
+                  <li key={a.id} role="option" aria-selected={adminId === a.id}>
+                    <button type="button" onMouseDown={(e) => e.preventDefault()}
+                      onClick={() => { setAdminId(a.id); setAdminQuery(adminLabel(a)); setAdminOpen(false); touch("admin"); }}
+                      className={`w-full rounded-lg px-3 py-2 text-left text-sm hover:bg-purple-500/20 ${adminId === a.id ? "bg-purple-500/25 text-white" : "text-slate-200"}`}>
+                      <span className="font-semibold">{a.name}</span>{a.business && <span className="text-slate-400"> · {a.business}</span>}
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </div>
+        )}
         <div>
           <AuthField icon={Lock} id="password" password value={password} placeholder="Create a password" autoComplete="new-password" aria-label="Password"
             onChange={(e) => { setPassword(e.target.value); touch("password"); }}

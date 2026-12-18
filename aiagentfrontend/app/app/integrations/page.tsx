@@ -31,6 +31,7 @@ const CATS: { key: string; label: string; Icon: LucideIcon }[] = [
 ];
 const BRAND = new Set(["instagram", "facebook", "youtube", "linkedin", "x", "tiktok"]);
 const PNAME: Record<string, string> = { instagram: "Instagram", facebook: "Facebook", youtube: "YouTube", linkedin: "LinkedIn", x: "X (Twitter)" };
+const META = new Set(["facebook", "instagram"]);
 const field = "h-10 w-full rounded-lg border border-violet-400/40 bg-[#0e1f3d] px-3 text-sm text-white outline-none focus:border-cyan-300";
 const TILES: Record<string, { Icon: LucideIcon; cls: string }> = {
   brain: { Icon: Sparkles, cls: "from-blue-500 to-purple-600" },
@@ -86,10 +87,12 @@ export default function IntegrationsPage() {
   const [addFor, setAddFor] = useState<Item | null>(null);   // "Add account": which business is it for?
   const [addBiz, setAddBiz] = useState("");
   const [targetBiz, setTargetBiz] = useState<number | null>(null);
+  const [metaMode, setMetaMode] = useState("development");          // "live" once Meta approved the app
+  const [prep, setPrep] = useState<{ item: Item; brandId: number | null } | null>(null);  // "Before you connect" for Facebook/Instagram
 
   const loadConns = useCallback(() => {
-    api<{ connections: Conn[]; mode: string; oauth?: string[] }>("/connections")
-      .then((r) => { setConns(r.connections); setMode(r.mode); setOauth(r.oauth ?? []); }).catch(() => {});
+    api<{ connections: Conn[]; mode: string; oauth?: string[]; meta_mode?: string }>("/connections")
+      .then((r) => { setConns(r.connections); setMode(r.mode); setOauth(r.oauth ?? []); setMetaMode(r.meta_mode ?? "development"); }).catch(() => {});
     api<{ brands: Biz[]; categories: Cat[] }>("/brands")
       .then((r) => { setBiz(r.brands); setCats(r.categories); }).catch(() => {});
   }, []);
@@ -105,7 +108,7 @@ export default function IntegrationsPage() {
         : `${n} is connected. Approved posts will now go there for real.`);
       setPendingManage(done);
     }
-    if (bad) setNote(`Could not connect ${qs.get("platform") ?? ""}: ${bad}`);
+    if (bad) setNote(`Could not connect ${PNAME[qs.get("platform") ?? ""] ?? qs.get("platform") ?? ""}. ${bad}`);
     if (done || bad) window.history.replaceState(null, "", window.location.pathname);
   }, []);
   // After a sign-in that found several accounts, open Manage for that platform
@@ -153,12 +156,14 @@ export default function IntegrationsPage() {
     if (biz.length > 1) { setAddFor(i); setAddBiz(String(biz.find((b) => b.is_default)?.id ?? biz[0].id)); return; }
     signIn(i, biz[0]?.id ?? null);
   }
-  async function signIn(i: Item, brandId: number | null) {
+  async function signIn(i: Item, brandId: number | null, ready = false) {
     if (i.key === "tiktok") { setNote("TikTok is not available in India, so it can't be connected."); return; }
     if (!oauth.includes(i.key)) {
       if (mode === "live") { setNote(`${i.name} is not switched on for this app yet. Please ask your admin; you don't need to create anything yourself.`); return; }
       setTarget(i); setTargetBiz(brandId); setAccount(""); setErr(""); return;  // test mode: type a name
     }
+    // Facebook and Instagram: first show what the person needs, so the Meta page doesn't surprise them
+    if (META.has(i.key) && !ready) { setPrep({ item: i, brandId }); return; }
     setBusy(true); setNote("");
     try {
       const r = await api<{ url: string }>(`/oauth/${i.key}/start${brandId ? `?brand_id=${brandId}` : ""}`);
@@ -312,7 +317,9 @@ export default function IntegrationsPage() {
             <div key={i.key} className="flex items-center gap-3 rounded-xl border border-violet-400/30 bg-white/5 p-3">
               <Tile item={i} />
               <div className="min-w-0 flex-1">
-                <div className="flex flex-wrap items-center gap-2"><span className="font-semibold">{i.name}</span><Chip status={i.status} /></div>
+                <div className="flex flex-wrap items-center gap-2"><span className="font-semibold">{i.name}</span><Chip status={i.status} />
+                  {META.has(i.key) && metaMode !== "live" && i.status !== "connected" && oauth.includes(i.key) &&
+                    <span title="Meta is still approving this app. Until then only invited accounts can connect." className="rounded-md bg-amber-400/15 px-1.5 py-0.5 text-[11px] text-amber-300">Early access</span>}</div>
                 <p className="truncate text-xs text-violet-200/70">{i.description}</p>
               </div>
               {i.category === "social" && i.status !== "planned" && (
@@ -419,6 +426,37 @@ export default function IntegrationsPage() {
             <div className="mt-4 flex justify-end gap-2">
               <button type="button" onClick={() => setAddFor(null)} className="rounded-xl border border-violet-400/40 px-4 py-2 text-sm hover:bg-white/10">Cancel</button>
               <button type="button" onClick={() => { const i = addFor; setAddFor(null); signIn(i, Number(addBiz)); }} className="sf-btn px-6 py-2 text-sm">Continue</button>
+            </div>
+          </div>
+        </div>, document.body)}
+
+      {prep && createPortal(
+        <div className="fixed inset-0 z-[100] grid place-items-center bg-black/70 p-4" onMouseDown={(e) => { if (e.target === e.currentTarget) setPrep(null); }}>
+          <div role="dialog" aria-modal="true" aria-labelledby="prep-title" className="sf-panel w-full max-w-lg p-6 text-white">
+            <div className="mb-3 flex items-center gap-3"><Tile item={prep.item} size={40} /><h2 id="prep-title" className="text-lg font-bold">Before you connect {prep.item.name}</h2></div>
+            <p className="mb-2 text-sm text-violet-100">You need:</p>
+            {prep.item.key === "facebook" ? (
+              <ul className="list-disc space-y-1.5 pl-5 text-sm text-violet-100/90">
+                <li>A <b>Facebook Page</b> where you are an admin. Meta lets apps post only to Pages, not to personal profiles.</li>
+                <li>No Page yet? Create one free in two minutes at <a href="https://www.facebook.com/pages/create" target="_blank" rel="noreferrer" className="text-cyan-300 underline">facebook.com/pages/create</a>.</li>
+                <li>On the next screen: sign in, tick the Pages you want to post to, then press <b>Continue</b> / <b>Save</b>.</li>
+              </ul>
+            ) : (
+              <ul className="list-disc space-y-1.5 pl-5 text-sm text-violet-100/90">
+                <li>An Instagram <b>Business or Creator</b> account. Personal accounts can&apos;t be posted to by any app.</li>
+                <li>Switching is free and takes a minute: Instagram app → <b>Settings and privacy</b> → <b>Account type and tools</b> → <b>Switch to professional account</b>.</li>
+                <li>If you are asked to sign in with Facebook, the Instagram account must be linked to your Facebook Page (Page settings → <b>Linked accounts</b> → Instagram).</li>
+              </ul>
+            )}
+            {metaMode !== "live" && (
+              <p className="mt-3 rounded-xl border border-amber-400/30 bg-amber-400/10 px-3 py-2 text-sm text-amber-100">
+                <b>Early access:</b> Meta is still approving this app. Until then only invited accounts can connect. If Meta shows an error, ask your admin to invite you, accept the invite on Facebook, and press Connect again.
+              </p>
+            )}
+            <p className="mt-3 text-xs text-violet-200/70">You sign in on {prep.item.name}&apos;s own page. We never see your password, and you can disconnect at any time.</p>
+            <div className="mt-4 flex justify-end gap-2">
+              <button type="button" onClick={() => setPrep(null)} className="rounded-xl border border-violet-400/40 px-4 py-2 text-sm hover:bg-white/10">Cancel</button>
+              <button type="button" onClick={() => { const p = prep; setPrep(null); signIn(p.item, p.brandId, true); }} className="sf-btn px-6 py-2 text-sm">Continue to {prep.item.key === "instagram" ? "Instagram" : "Facebook"}</button>
             </div>
           </div>
         </div>, document.body)}

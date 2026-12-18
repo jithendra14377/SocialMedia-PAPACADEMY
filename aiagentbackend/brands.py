@@ -18,6 +18,7 @@ from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
  
 from content_types import CONTENT_TYPES
+from social_oauth import meta_mode
  
 PLATFORM_NAMES = {"instagram": "Instagram", "facebook": "Facebook", "youtube": "YouTube",
                   "linkedin": "LinkedIn", "x": "X (Twitter)", "tiktok": "TikTok"}
@@ -354,7 +355,7 @@ def build_router(pool, require_user, current_user, audit, publish_mode, oauth_re
                 "SELECT c.id, c.platform, c.account_name, c.mode, c.connected_at, c.brand_id, b.name AS brand_name "
                 "FROM platform_connections c LEFT JOIN brands b ON b.id=c.brand_id "
                 "WHERE c.user_id=%s ORDER BY c.platform, c.account_name", (user["id"],)).fetchall()
-        return {"connections": rows, "mode": publish_mode(), "oauth": oauth_ready()}
+        return {"connections": rows, "mode": publish_mode(), "oauth": oauth_ready(), "meta_mode": meta_mode()}
  
     @r.put("/api/connections/{platform}")
     def connect_test(platform: str, body: ConnectIn, user=Depends(require_user)):

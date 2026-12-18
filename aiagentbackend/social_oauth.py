@@ -324,6 +324,33 @@ def access_token(pool, acct: dict) -> str:
     return t["access_token"]
  
  
+# ---------------- plain-language help for end users ----------------
+META = {"facebook", "instagram"}
+
+
+def meta_mode() -> str:
+    """META_APP_MODE in .env: 'live' once Meta approved the app (App Review + Business Verification),
+    otherwise 'development' (only people added as testers in the Meta app can connect)."""
+    return "live" if env("META_APP_MODE").lower() == "live" else "development"
+
+
+def friendly_error(platform: str, msg: str) -> str:
+    """Turns the platform's technical error into what the user should do next."""
+    m = (msg or "").lower()
+    name = {"facebook": "Facebook", "instagram": "Instagram", "youtube": "YouTube", "linkedin": "LinkedIn"}.get(platform, platform)
+    if platform in META and any(k in m for k in ("not active", "development", "app not set up", "feature unavailable",
+                                                 "insufficient developer role", "not available", "tester")):
+        return (f"{name} is in early access for this app. Ask your admin to add you as a tester, "
+                f"accept the invite on Facebook, then press Connect again.")
+    if any(k in m for k in ("can't load url", "cannot load url", "redirect_uri", "redirect uri", "domain of this url")):
+        return f"{name} sign-in is being set up by the app team. Please try again later or tell your admin."
+    if any(k in m for k in ("access_denied", "denied", "cancel")):
+        return f"You closed the {name} page or pressed Cancel. Press Connect again and choose Allow."
+    if "unverified" in m or "verification" in m:
+        return f"{name} is still being verified for this app. Please try again later or tell your admin."
+    return msg
+
+
 # ---------------- routes ----------------
 def build_router(pool, require_user, audit) -> APIRouter:
     r = APIRouter()
@@ -336,8 +363,9 @@ def build_router(pool, require_user, audit) -> APIRouter:
             raise HTTPException(400, "Unknown platform.")
         if platform not in oauth_ready():
             a, b = CREDS[platform]
-            raise HTTPException(409, f"Real sign-in for {platform} is not set up on the server yet. "
-                                     f"Add {a}, {b}, PUBLIC_BASE_URL and TOKEN_KEY to aiagentbackend/.env and restart.")
+            print(f"[connect] {platform} is not set up: add {a}, {b}, PUBLIC_BASE_URL and TOKEN_KEY to .env and restart.")
+            raise HTTPException(409, f"Connecting {platform.capitalize()} isn't switched on for this app yet. "
+                                     "Please tell your admin; you don't need to create anything yourself.")
         state = secrets.token_urlsafe(32)
         verifier, challenge = _pkce() if platform == "x" else (None, None)
         with pool.connection() as conn:
@@ -355,6 +383,8 @@ def build_router(pool, require_user, audit) -> APIRouter:
         back = f"{frontend_url()}/app/integrations"
  
         def fail(msg: str):
+            print(f"[connect] {platform} failed: {msg[:300]}")
+            msg = friendly_error(platform, msg)
             return RedirectResponse(f"{back}?{urlencode({'platform': platform, 'error': msg[:300]})}", status_code=303)
  
         with pool.connection() as conn:

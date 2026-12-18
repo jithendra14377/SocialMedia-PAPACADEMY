@@ -179,6 +179,7 @@ class SignupIn(BaseModel):
     email: str
     password: str
     phone: str = ""
+    admin_id: int | None = None   # the admin (business) this person belongs to, picked on the signup page
 
 
 # ---------------- helpers ----------------
@@ -283,10 +284,19 @@ def check_password(pw: str):
 
 
 # ---------------- Auth ----------------
+@app.get("/api/auth/signup/admins")
+def signup_admins():
+    """The list on the signup page: only active admins' names and business types (no emails or phones)."""
+    with pool.connection() as conn:
+        rows = conn.execute("SELECT adminid AS id, adminfullname AS name, businesstype AS business FROM admins "
+                            "WHERE is_active ORDER BY adminfullname").fetchall()
+    return {"admins": rows}
+
+
 @app.post("/api/auth/signup")
 def signup(body: SignupIn, response: Response):
-    """Someone signs up alone (not created by an admin). The super admin sees them under Users and can
-    give them to an admin. Can be switched off in System Settings > Users."""
+    """Someone signs up alone (not created by an admin) and picks their admin from the list. The new user
+    is saved under that admin, who is notified. With no admins yet, the super admin can give them to one later. Can be switched off in System Settings > Users."""
     name = body.name.strip()
     email = body.email.strip().lower()
     pw = body.password
@@ -301,6 +311,13 @@ def signup(body: SignupIn, response: Response):
     check_password(pw)
     with pool.connection() as conn:
         taken = accounts.email_taken(conn, email)
+        any_admin = conn.execute("SELECT 1 FROM admins WHERE is_active LIMIT 1").fetchone()
+        admin = None
+        if body.admin_id is not None:
+            admin = conn.execute("SELECT adminid FROM admins WHERE adminid=%s AND is_active",
+                                 (body.admin_id,)).fetchone()
+    if any_admin and not admin:
+        raise HTTPException(400, "Choose your admin (the business that gave you access) from the list.")
     if taken:
         raise HTTPException(409, "An account with this email already exists. Please sign in instead.")
     pending = bool(rules.get("require_approval"))
@@ -308,9 +325,10 @@ def signup(body: SignupIn, response: Response):
     try:
         with pool.connection() as conn:
             row = conn.execute(
-                "INSERT INTO users (userfullname, useremail, userphonenumber, userpasswordhash, status) "
-                "VALUES (%s,%s,%s,%s,%s) RETURNING userid",
-                (name, email, phone, pw_hash, "pending" if pending else "active")).fetchone()
+                "INSERT INTO users (userfullname, useremail, userphonenumber, userpasswordhash, status, adminid) "
+                "VALUES (%s,%s,%s,%s,%s,%s) RETURNING userid",
+                (name, email, phone, pw_hash, "pending" if pending else "active",
+                 admin["adminid"] if admin else None)).fetchone()
             audit(conn, row["userid"], "user_signup", detail={"pending": pending})
             notify_admins(conn, "signup", "users", None,
                           f"{name} signed up" + (" and is waiting for approval" if pending else ""), user_id=row["userid"])
