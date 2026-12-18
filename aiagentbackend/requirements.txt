@@ -1,0 +1,14 @@
+fastapi
+uvicorn[standard]
+bcrypt
+PyJWT
+psycopg[binary]
+psycopg_pool
+python-dotenv
+openai
+pillow
+huggingface_hub
+python-multipart
+pypdf
+httpx
+cryptography
