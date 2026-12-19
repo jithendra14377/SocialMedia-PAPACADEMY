@@ -5,6 +5,7 @@ import { usePathname, useRouter } from "next/navigation";
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { Bell, ChevronDown, Crown, KeyRound, LayoutDashboard, LogOut, PanelsTopLeft, UserCog, Users, type LucideIcon } from "lucide-react";
 import { LogoMark } from "@/components/LogoMark";
+import { ThemeToggle } from "@/components/ThemeToggle";
 import { SwitchPortalButton } from "@/components/SwitchPortal";
 import { api } from "@/lib/api";
 import { initials, timeAgo } from "@/lib/format";
@@ -102,6 +103,7 @@ export default function SuperLayout({ children }: { children: ReactNode }) {
         </span>
 
         <div className="ml-auto flex items-center gap-2">
+          <ThemeToggle />
           <div className="relative" ref={bellRef}>
             <button type="button" aria-label="Notifications" onClick={() => { setMenu(false); setBell(!bell); }}
               className="relative grid h-10 w-10 place-items-center rounded-full border border-violet-400/40 bg-white/5 hover:bg-white/10">

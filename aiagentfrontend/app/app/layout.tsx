@@ -5,9 +5,10 @@ import { usePathname, useRouter } from "next/navigation";
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
   Bell, Bot, CalendarDays, ChartNoAxesCombined, ChevronDown, CircleHelp, ClipboardList,
-  FileText, Home, LayoutGrid, LifeBuoy, LogOut, Megaphone, Network, Settings, X,
+  FileText, Flame, Home, LayoutGrid, LifeBuoy, LogOut, Megaphone, Network, Settings, X,
 } from "lucide-react";
 import { LogoMark } from "@/components/LogoMark";
+import { ThemeToggle } from "@/components/ThemeToggle";
 import { SwitchPortalButton } from "@/components/SwitchPortal";
 import { api } from "@/lib/api";
 import { timeAgo } from "@/lib/format";
@@ -21,6 +22,7 @@ const SIDE = [
   [Bot, "Agents", "/app/agents", ""],
   [Network, "Workflows", "/app/workflow", ""],
   [FileText, "Content", "/app/content", ""],
+  [Flame, "Viral Content", "/app/viral", ""],
   [CalendarDays, "Calendar", "/app/calendar", ""],
   [ChartNoAxesCombined, "Analytics", "/app/analytics", ""],
   [LayoutGrid, "Integrations", "/app/integrations", ""],
@@ -151,6 +153,7 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
         </nav>
 
         <div className="flex items-center gap-2">
+          <ThemeToggle />
           <div className="relative" ref={bellRef}>
             <button type="button" aria-label="Notifications" onClick={() => { setMenu(false); setBell(!bell); }}
               className="relative grid h-10 w-10 place-items-center rounded-full border border-violet-400/40 bg-white/5 hover:bg-white/10">

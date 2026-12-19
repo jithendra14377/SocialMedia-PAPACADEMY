@@ -1397,6 +1397,9 @@ import { BrandLogo, type Brand } from "@/components/BrandLogo";
 import { api } from "@/lib/api";
 import { ContentActions } from "@/components/ContentActions";
 import { ApprovalPrompt } from "@/components/ApprovalPrompt";
+import { ContentChoicePrompt } from "@/components/ContentChoicePrompt";
+import { useRouter } from "next/navigation";
+import { Flame } from "lucide-react";
 import { MediaModelPicker } from "@/components/MediaModelPicker";
 import { VoiceButton } from "@/components/VoiceButton";
  
@@ -1405,6 +1408,7 @@ type Job = {
   id: number; status: string; seo_title: string | null; description: string | null;
   hashtags: string[]; copy_by_platform: Record<string, string>;
   steps: Step[]; assets: { id: number; kind: "image" | "video" }[]; post_code?: string;
+  keywords?: string[];
   // steps: Step[]; assets: { id: number; kind: "image" | "video" }[];
 };
 type JobItem = { id: number; status: string; seo_title: string | null; instruction: string; created_at: string; thumb: number | null; images: number; has_video: boolean; aspect: string };
@@ -1546,6 +1550,18 @@ export default function ContentStudio() {
   const startedRef = useRef<number | null>(null);
   const [ask, setAsk] = useState(false);
   const [asking, setAsking] = useState(false);
+  const [choose, setChoose] = useState(false);   // Normal or Viral, asked when a new post is ready
+  const router = useRouter();
+
+  // Back from Viral Content: /app/content?job=12&ask=1 opens the post and asks to send it for approval
+  useEffect(() => {
+    const q = new URLSearchParams(window.location.search);
+    const j = q.get("job");
+    if (!j || !/^\d+$/.test(j)) return;
+    setTab("create"); setJobId(Number(j)); setRtab("preview");
+    if (q.get("ask") === "1") setAsk(true);
+    window.history.replaceState(null, "", "/app/content");
+  }, []);
  
   // Thumbnails for pasted / attached pictures, like ChatGPT and Claude show them
   const [previews, setPreviews] = useState<string[]>([]);
@@ -1600,7 +1616,7 @@ export default function ContentStudio() {
         const j = await api<Job>(`/jobs/${jobId}`);
         if (stop) return;
         setJob(j);
-        if (j.status === "draft" && startedRef.current === jobId) { startedRef.current = null; setAsk(true); }
+        if (j.status === "draft" && startedRef.current === jobId) { startedRef.current = null; setChoose(true); }
         if (j.status !== "generating") { loadJobs(); return; }
         // if (j.status !== "generating") { loadJobs(); return; }
       } catch (e) {
@@ -1788,6 +1804,10 @@ export default function ContentStudio() {
   return (
     <div className="pb-4">
       <ApprovalPrompt open={ask} busy={asking} onOk={sendForApproval} onCancel={() => setAsk(false)} />
+      <ContentChoicePrompt open={choose}
+        onNormal={() => { setChoose(false); setRtab("preview"); setAsk(true); }}
+        onViral={() => { setChoose(false); if (jobId) router.push(`/app/viral?job=${jobId}`); }}
+        onClose={() => setChoose(false)} />
       <div ref={topRef} className="sf-panel mb-3 flex flex-wrap items-center justify-between gap-3 px-5 py-3">
         <div className="flex items-center gap-3">
           <span className="grid h-11 w-11 place-items-center rounded-xl border border-violet-400/40 bg-white/5">
@@ -1959,6 +1979,12 @@ export default function ContentStudio() {
                     {job?.status === "pending_approval" && <CheckCircle2 className="h-5 w-5 text-emerald-400" />}
                   </h2>
                   <div className="flex gap-2 text-xs">
+                    {job?.seo_title && ["draft", "rejected", "pending_approval"].includes(job.status) && (
+                      <button type="button" onClick={() => router.push(`/app/viral?job=${job.id}`)} title="Top 10 viral ideas for this post"
+                        className="flex items-center gap-1.5 rounded-lg border border-orange-400/50 bg-orange-500/10 px-3 py-1.5 hover:bg-orange-500/20">
+                        <Flame className="h-3.5 w-3.5 text-orange-300" /> Viral ideas
+                      </button>
+                    )}
                     <button type="button" onClick={start} disabled={working || prompt.trim().length < 5} title="Runs the idea on the left again"
                       className="flex items-center gap-1.5 rounded-lg border border-violet-400/40 bg-white/5 px-3 py-1.5 hover:bg-white/10 disabled:opacity-50">
                       <RefreshCw className="h-3.5 w-3.5" /> Regenerate
@@ -2032,6 +2058,20 @@ export default function ContentStudio() {
                           <div className="text-xs text-violet-200/70">Description</div>
                           <p className="whitespace-pre-wrap text-sm">{job.description}</p>
                         </div>
+                        {(job.keywords?.length ?? 0) > 0 && (
+                          <div>
+                            <div className="text-xs text-violet-200/70">Keywords</div>
+                            <div className="mt-1 flex flex-wrap gap-1.5">
+                              {job.keywords!.map((k) => <span key={k} className="rounded-full bg-white/10 px-2.5 py-0.5 text-xs">{k}</span>)}
+                            </div>
+                          </div>
+                        )}
+                        {job.hashtags.length > 0 && (
+                          <div>
+                            <div className="text-xs text-violet-200/70">Hashtags</div>
+                            <p className="mt-1 text-sm text-cyan-200">{job.hashtags.join(" ")}</p>
+                          </div>
+                        )}
                       </div>
                     )}
                     {job.seo_title && rtab === "caption" && (

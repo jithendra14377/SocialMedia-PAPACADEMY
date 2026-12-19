@@ -7,6 +7,7 @@ import {
   Home, Lock, LogOut, Megaphone, MessageCircle, Network, Search, Settings, Share2, ShieldCheck, Users, type LucideIcon,
 } from "lucide-react";
 import { LogoMark } from "@/components/LogoMark";
+import { ThemeToggle } from "@/components/ThemeToggle";
 import { LockedTab, type AccessTab } from "@/components/LockedTab";
 import { SwitchPortalButton } from "@/components/SwitchPortal";
 import { api } from "@/lib/api";
@@ -171,6 +172,7 @@ export default function AdminLayout({ children }: { children: React.ReactNode })
         </form>
 
         <div className="ml-auto flex items-center gap-2 lg:ml-0">
+          <ThemeToggle />
           <div className="relative" ref={bellRef}>
             <button type="button" aria-label="Notifications" onClick={() => { setMenu(false); setBell(!bell); }}
               className="relative grid h-10 w-10 place-items-center rounded-full border border-violet-400/40 bg-white/5 hover:bg-white/10">

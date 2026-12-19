@@ -48,6 +48,7 @@ Rules:
 SEO title: 40 to 65 characters, main keyword of the subject first, specific, no clickbait.
 Description: 3 to 5 short sentences, 150 to 600 characters: what it is, why it matters to the audience, a call to action. Natural keywords.
 Hashtags: 6 to 10, no spaces inside a tag, most specific first, ending with one or two broad tags.
+Keywords: 6 to 10 SEO keywords or short phrases people type when they search for this subject (no # sign).
 Captions (one per platform):
 - instagram: friendly, 2 to 4 short lines, a few emojis, a call to action, 5 hashtags at the end.
 - facebook: warm and clear, 3 to 4 sentences, a call to action.
@@ -77,7 +78,9 @@ Video shots (create_media video_shots):
 - No written text, logos or recognisable real people. Keep it tasteful: no blood or gore.
  
 Sound (create_media sound), only when the MEDIA PLAN says sound: yes:
-- keywords: 2 to 4 plain English words a sound library understands, the main sound first (for example "savanna wind birds", "cafe ambience chatter", "upbeat corporate music", "rain thunder").
+- music: 2 to 4 plain English words for the BACKGROUND MUSIC mood and style (for example "upbeat corporate", "calm acoustic guitar", "festive indian", "cinematic epic"). Leave empty when the MEDIA PLAN says no music.
+- effects: 1 to 3 plain English words for ONE SOUND EFFECT that fits the main action (for example "coffee pouring", "car engine", "birds wind", "crowd cheering", "whoosh"). Leave empty when the MEDIA PLAN says no effects.
+- keywords: the music words again (kept for older code).
 - description: one sentence describing the sound for the whole video (for example "Wind through dry savanna grass, distant birds, then fast running footsteps and a tense low drum").
 - Products, courses and businesses usually suit light background music; nature and places suit natural sounds."""
  
@@ -103,6 +106,7 @@ TOOLS = [
                 "seo_title": {"type": "string"},
                 "description": {"type": "string"},
                 "hashtags": {"type": "array", "items": {"type": "string"}},
+                "keywords": {"type": "array", "items": {"type": "string"}},
                 "copy_by_platform": {
                     "type": "object",
                     "required": PLATFORMS,
@@ -125,7 +129,9 @@ TOOLS = [
                               "properties": {"prompt": {"type": "string"}, "caption": {"type": "string"}}},
                 },
                 "video_shots": {"type": "array", "items": {"type": "string"}},
-                "sound": {"type": "object", "properties": {"keywords": {"type": "string"},
+                "sound": {"type": "object", "properties": {"music": {"type": "string"},
+                                                            "effects": {"type": "string"},
+                                                            "keywords": {"type": "string"},
                                                             "description": {"type": "string"}}},
             },
         },
@@ -329,6 +335,12 @@ def tool_write_copy(pool, job_id, a):
         if len(t) > 2 and t not in tags:
             tags.append(t)
     copy = {p: str(a["copy_by_platform"].get(p, "")).strip() for p in PLATFORMS}
+    keywords = []
+    for k in (a.get("keywords") or []) or [t.lstrip("#") for t in tags]:
+        k = " ".join(str(k).replace("#", " ").split())[:60]
+        if k and k.lower() not in [x.lower() for x in keywords]:
+            keywords.append(k)
+    keywords = keywords[:12]
  
     # Quality checks. When one fails, the brain reads the message and fixes it.
     if not 20 <= len(title) <= 70:
@@ -345,9 +357,9 @@ def tool_write_copy(pool, job_id, a):
  
     with pool.connection() as conn:
         conn.execute(
-            "UPDATE content_jobs SET seo_title=%s, description=%s, hashtags=%s, "
+            "UPDATE content_jobs SET seo_title=%s, description=%s, hashtags=%s, keywords=%s, "
             "copy_by_platform=%s, updated_at=NOW() WHERE id=%s",
-            (title, desc, tags, Jsonb(copy), job_id),
+            (title, desc, tags, keywords, Jsonb(copy), job_id),
         )
     return {"ok": True, "hashtags": tags}
  
@@ -503,9 +515,12 @@ def tool_create_media(pool, job_id, a):
                     snd = a.get("sound") if isinstance(a.get("sound"), dict) else {}
                     kw = str(snd.get("keywords") or "").strip() or (job.get("seo_title") or "ambience")
                     desc = str(snd.get("description") or kw).strip()
-                    sid = log_step(pool, job_id, "add_sound", {"keywords": kw[:100], "description": desc[:300]})
+                    music = (str(snd.get("music") or "").strip() or kw) if plan.get("music", True) else ""
+                    effects = str(snd.get("effects") or "").strip() if plan.get("effects", True) else ""
+                    sid = log_step(pool, job_id, "add_sound", {"music": music[:100], "effects": effects[:100],
+                                                               "description": desc[:300]})
                     try:
-                        credit = media.add_sound(path, kw, desc, length)
+                        credit = media.add_audio(path, music, effects, desc, length)
                         finish_step(pool, sid, {"ok": True, "summary": "Sound added · " + credit})
                         video_note += " with sound"
                     except Exception as e:
@@ -669,12 +684,20 @@ def run_agent(pool, job_id):
         plan["summary"] = "Plan: " + ", ".join(bits) + (" · " + " ".join(plan["notes"]) if plan["notes"] else "")
         log_step(pool, job_id, "plan_content", {"prompt": prompt[:500], "format": fmt}, status="done", output=plan)
  
+        def sound_line(p):
+            if not p["sound"]:
+                return "no"
+            want = [w for w, on in (("background music", p.get("music", True)), ("one sound effect", p.get("effects", True))) if on]
+            skip = "" if len(want) == 2 else (" (no sound effect: leave effects empty)" if p.get("music", True)
+                                             else " (no music: leave music empty)")
+            return f"yes, give create_media a sound object with {' and '.join(want)}{skip}"
+
         media_plan = (f"MEDIA PLAN (decided by the system from the user's words, follow it exactly):\n"
                       f"- image_prompts: exactly {need_prompts}\n"
                       f"- video_shots: exactly {need_shots}" + (f" (the system joins them into ONE {plan['seconds']} second video)"
                                                                 if need_shots else " (no video)") + "\n"
                       f"- shape: {plan['aspect_ratio']}\n"
-                      f"- sound: {'yes, give create_media a sound object' if plan['sound'] else 'no'}")
+                      f"- sound: {sound_line(plan)}")
         scene = re.sub(r"https?://\S+", "", prompt).strip()
         media_plan += ("\n\nSCENE TO SHOW (the user's own words; every image and video shot must show this situation):\n"
                        + scene[:600])

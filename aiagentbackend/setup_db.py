@@ -35,7 +35,8 @@ TABLES = ["superadmins", "admins", "users", "account_settings", "admin_access_gr
           "admin_tab_access", "password_otps", "password_resets", "user_identities", "brands", "platform_connections",
           "oauth_states", "content_jobs", "job_steps", "assets", "platform_posts", "notifications", "audit_log",
           "plans", "subscriptions", "payments", "api_usage", "workspace_settings", "ai_model_settings",
-          "workflow_templates", "announcements", "announcement_views", "support_tickets", "ticket_messages"]
+          "workflow_templates", "announcements", "announcement_views", "support_tickets", "ticket_messages",
+          "viral_research"]
 
 
 def sql_files():

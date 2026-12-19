@@ -34,6 +34,7 @@ import admin_api
 import accounts
 import auth_extra
 import super_api
+import viral
 from fastapi.responses import JSONResponse
 from settings_mail import email_password_changed, email_welcome, get_system
 
@@ -611,7 +612,7 @@ def get_job_or_404(job_id: int, user: dict):
     with pool.connection() as conn:
         job = conn.execute(
             "SELECT id, owner_id, status, instruction, seo_title, description, hashtags, "
-            "copy_by_platform, created_at,rejection_reason,'POST-' || (100000 + id) AS post_code, "
+            "copy_by_platform, keywords, created_at,rejection_reason,'POST-' || (100000 + id) AS post_code, "
             "(SELECT adminid FROM users WHERE userid = owner_id) AS owner_admin FROM content_jobs WHERE id = %s",
             (job_id,),
         ).fetchone()
@@ -1681,4 +1682,7 @@ app.include_router(admin_api.build_router(pool, require_super, audit, notify, no
 # ---------------- Super Admin portal, tab permissions, OTP password reset, Google sign-in, portal switch ----------------
 app.include_router(super_api.build_router(pool, current_user, audit, notify, check_password, EMAIL_RE))
 app.include_router(auth_extra.build_router(pool, current_user, set_login_cookie, audit, notify_admins, check_password, DUMMY_HASH))
+
+# ---------------- Viral Content tab: top 10 viral ideas for a post (viral.py) ----------------
+app.include_router(viral.build_router(pool, require_user, audit))
  
