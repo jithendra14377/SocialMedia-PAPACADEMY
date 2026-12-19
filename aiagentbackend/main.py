@@ -35,6 +35,7 @@ import accounts
 import auth_extra
 import super_api
 import viral
+import business
 from fastapi.responses import JSONResponse
 from settings_mail import email_password_changed, email_welcome, get_system
 
@@ -50,6 +51,7 @@ START_TIME = time.time()
 pool = ConnectionPool(DATABASE_URL, min_size=1, max_size=int(os.environ.get("DB_POOL_SIZE", "20")), open=False,
                       kwargs={"row_factory": dict_row})
 limits.install(pool)   # AI Model Management: switched-off models are hidden and skipped
+business.init(pool)    # businesses under each admin and the Super Admin's control (business.py)
 CLIENT_IP: contextvars.ContextVar[str] = contextvars.ContextVar("client_ip", default="")
 
 
@@ -68,6 +70,7 @@ async def lifespan(app: FastAPI):
                   + "\n[database] Stop the backend and run:  python setup_db.py\n" + "=" * 70 + "\n")
     except Exception as e:  # never stop the backend because of this check
         print(f"[database] could not check tables: {e}")
+    business.start_daily_email()   # the Super Admin's daily Excel report by email (REPORT_EMAIL_HOUR, default 9 PM)
     yield
     pool.close()
 
@@ -181,6 +184,7 @@ class SignupIn(BaseModel):
     password: str
     phone: str = ""
     admin_id: int | None = None   # the admin (business) this person belongs to, picked on the signup page
+    business_id: int | None = None  # which of that admin's businesses this person works for
 
 
 # ---------------- helpers ----------------
@@ -291,6 +295,12 @@ def signup_admins():
     with pool.connection() as conn:
         rows = conn.execute("SELECT adminid AS id, adminfullname AS name, businesstype AS business FROM admins "
                             "WHERE is_active ORDER BY adminfullname").fetchall()
+        biz = conn.execute("SELECT b.id, b.admin_id, b.name, b.business_type, b.user_limit, "
+                           "(SELECT COUNT(*) FROM users u WHERE u.business_id=b.id) AS used FROM admin_businesses b "
+                           "WHERE b.status='active' ORDER BY b.id").fetchall()
+    for a in rows:
+        a["businesses"] = [{"id": b["id"], "name": b["name"], "type": business.label(b["business_type"]),
+                            "full": b["used"] >= b["user_limit"]} for b in biz if b["admin_id"] == a["id"]]
     return {"admins": rows}
 
 
@@ -321,15 +331,17 @@ def signup(body: SignupIn, response: Response):
         raise HTTPException(400, "Choose your admin (the business that gave you access) from the list.")
     if taken:
         raise HTTPException(409, "An account with this email already exists. Please sign in instead.")
+    with pool.connection() as conn:   # the business must be one of that admin's, with a free seat
+        biz_id = business.check_seat(conn, admin["adminid"] if admin else None, body.business_id, required=True)
     pending = bool(rules.get("require_approval"))
     pw_hash = bcrypt.hashpw(pw.encode(), bcrypt.gensalt()).decode()
     try:
         with pool.connection() as conn:
             row = conn.execute(
-                "INSERT INTO users (userfullname, useremail, userphonenumber, userpasswordhash, status, adminid) "
-                "VALUES (%s,%s,%s,%s,%s,%s) RETURNING userid",
+                "INSERT INTO users (userfullname, useremail, userphonenumber, userpasswordhash, status, adminid, business_id) "
+                "VALUES (%s,%s,%s,%s,%s,%s,%s) RETURNING userid",
                 (name, email, phone, pw_hash, "pending" if pending else "active",
-                 admin["adminid"] if admin else None)).fetchone()
+                 admin["adminid"] if admin else None, biz_id)).fetchone()
             audit(conn, row["userid"], "user_signup", detail={"pending": pending})
             notify_admins(conn, "signup", "users", None,
                           f"{name} signed up" + (" and is waiting for approval" if pending else ""), user_id=row["userid"])
@@ -721,6 +733,8 @@ async def create_job(
 
     # Plans & Subscriptions / Usage & Quotas: stop here when this month's plan limit is used up
     limits.check_can_create(pool, user, new_upload_bytes=total, with_video_hint=post_format in ("video", "reel"))
+    # The user's business (set by the Super Admin): a post for another business is blocked and shows the permission popup
+    await asyncio.to_thread(business.guard_generation, user, f"{instruction}\n{prompt}", content_type, "create")
     tpl = None
     if template_id.strip().isdigit():
         with pool.connection() as conn:
@@ -742,6 +756,10 @@ async def create_job(
             (user["id"], instruction, content_type, model, prompt, post_format, image_model, video_model, tpl),
         ).fetchone()
         audit(conn, user["id"], "job_created", job["id"])
+        if brand_id == "auto":  # one business only: the post is for it, and the agent is told its name and type
+            own = brands.user_brands(conn, user["id"])
+            if len(own) == 1 and business.allowed_brand_ids(conn, user["id"]) is not None:
+                brand_id = str(own[0]["id"])
         brands.apply_brand_choice(conn, job["id"], user["id"], brand_id)
 
     if uploads:
@@ -884,6 +902,10 @@ def submit_job(job_id: int, user=Depends(require_user)):
     if job["status"] not in ("draft", "rejected"):
         raise HTTPException(409, "Only drafts and revoked items can be sent for approval.")
 
+    # The finished post must still be for the user's own business (and sending must not be switched off)
+    business.guard_generation(user, " ".join(str(x or "") for x in (job["seo_title"], job["description"])),
+                              "auto", "submit")
+
     code = post_code(job_id)
 
     brands.refresh_auto(pool, job_id)
@@ -953,6 +975,7 @@ def move_to_draft(job_id: int, user=Depends(current_user)):
 @app.post("/api/jobs/{job_id}/duplicate")
 def duplicate_job(job_id: int, user=Depends(require_user)):
     old = get_job_or_404(job_id, user)
+    business.guard_simple(user, "generate")
     if old["status"] == "generating":
         raise HTTPException(409, "Wait for the agent to finish first.")
     with pool.connection() as conn:
@@ -1412,12 +1435,13 @@ def audit_logs(user=Depends(require_manager)):
 
 TAB_HREF = {
     "user": {"pending": "/app/pending", "support": "/app/support", "plan": "/app/dashboard",
-             "announcement": "/app/dashboard", "integrations": "/app/integrations"},
+             "announcement": "/app/dashboard", "integrations": "/app/integrations", "business": "/app/integrations"},
     "admin": {"approvals": "/admin/approvals", "support": "/admin/support", "users": "/admin/users",
               "moderation": "/admin/moderation", "usage": "/admin/usage", "billing": "/admin/plans",
-              "permissions": "/super/permissions", "access": "/admin/dashboard"},
+              "permissions": "/super/permissions", "access": "/admin/dashboard", "business": "/admin/users"},
     "superadmin": {"permissions": "/super/permissions", "access": "/super/permissions", "users": "/super/users",
-                   "admins": "/super/admins", "support": "/admin/support", "approvals": "/admin/approvals"},
+                   "admins": "/super/admins", "support": "/admin/support", "approvals": "/admin/approvals",
+                   "business": "/super/business"},
 }
 
 
@@ -1685,4 +1709,5 @@ app.include_router(auth_extra.build_router(pool, current_user, set_login_cookie,
 
 # ---------------- Viral Content tab: top 10 viral ideas for a post (viral.py) ----------------
 app.include_router(viral.build_router(pool, require_user, audit))
+app.include_router(business.build_router(pool, current_user, audit))
  

@@ -32,7 +32,7 @@ function Modal({ title, onClose, wide, children }: { title: string; onClose: () 
   }, [onClose]);
   // Rendered on document.body so the glass panels around it can't clip or move it
   return createPortal(
-    <div className="fixed inset-0 z-[100] overflow-y-auto bg-black/70 p-4"
+    <div className="sf-bg fixed inset-0 z-[100] overflow-y-auto p-4" style={{ background: "rgba(0,0,0,0.70)" }}
       onMouseDown={(e) => { if (e.target === e.currentTarget) onClose(); }}>
       <div role="dialog" aria-modal="true" aria-label={title}
         className={`sf-panel mx-auto my-8 w-full p-5 text-white ${wide ? "max-w-3xl" : "max-w-md"}`}>

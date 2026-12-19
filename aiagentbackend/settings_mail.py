@@ -106,8 +106,9 @@ def smtp_ready(pool) -> bool:
     return bool(c["host"] and c["from_email"])
 
 
-def send_mail(pool, to: str, subject: str, text: str, html: str | None = None) -> tuple[bool, str]:
-    """Returns (sent, error message)."""
+def send_mail(pool, to: str, subject: str, text: str, html: str | None = None,
+              attachments: list[tuple[str, bytes]] | None = None) -> tuple[bool, str]:
+    """Returns (sent, error message). attachments: [(file name, bytes)], for example the daily Excel report."""
     c = smtp_config(pool)
     if not (c["host"] and c["from_email"]):
         return False, "Email (SMTP) is not set up. Open System Settings > Email (SMTP)."
@@ -118,6 +119,11 @@ def send_mail(pool, to: str, subject: str, text: str, html: str | None = None) -
     msg.set_content(text)
     if html:
         msg.add_alternative(html, subtype="html")
+    for name, data in attachments or []:
+        import mimetypes
+        kind = ("application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" if name.endswith(".xlsx")
+                else mimetypes.guess_type(name)[0] or "application/octet-stream").split("/", 1)
+        msg.add_attachment(data, maintype=kind[0], subtype=kind[1], filename=name)
     try:
         if c["port"] == 465:
             with smtplib.SMTP_SSL(c["host"], c["port"], timeout=20, context=ssl.create_default_context()) as s:

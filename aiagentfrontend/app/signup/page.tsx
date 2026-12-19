@@ -16,7 +16,9 @@ export default function SignupPage() {
   const [password, setPassword] = useState("");
   const [confirm, setConfirm] = useState("");
   const [agree, setAgree] = useState(false);
-  const [admins, setAdmins] = useState<{ id: number; name: string; business: string }[]>([]);
+  type SBiz = { id: number; name: string; type: string; full: boolean };
+  const [admins, setAdmins] = useState<{ id: number; name: string; business: string; businesses?: SBiz[] }[]>([]);
+  const [bizId, setBizId] = useState<number | null>(null);
   const [adminQuery, setAdminQuery] = useState("");
   const [adminId, setAdminId] = useState<number | null>(null);
   const [adminOpen, setAdminOpen] = useState(false);
@@ -30,7 +32,7 @@ export default function SignupPage() {
   }, [router]);
 
   useEffect(() => {
-    api<{ admins: { id: number; name: string; business: string }[] }>("/auth/signup/admins")
+    api<{ admins: { id: number; name: string; business: string; businesses?: SBiz[] }[] }>("/auth/signup/admins")
       .then((r) => setAdmins(r.admins || [])).catch(() => setAdmins([]));
   }, []);
   const adminLabel = (a: { name: string; business: string }) => (a.business ? `${a.name} (${a.business})` : a.name);
@@ -41,9 +43,11 @@ export default function SignupPage() {
   const phoneCheck = !phone.trim() ? { ok: false, msg: "Phone number is required." }
     : phoneDigits < 7 || phoneDigits > 15 || /[^\d\s+()-]/.test(phone) ? { ok: false, msg: "Enter 7 to 15 digits, for example +91 98765 43210." }
     : { ok: true, msg: "Looks good" };
+  const bizList = admins.find((a) => a.id === adminId)?.businesses ?? [];
   const adminCheck = admins.length === 0 ? { ok: true, msg: "" }
-    : adminId ? { ok: true, msg: "Your account will be under this admin." }
-    : { ok: false, msg: "Choose your admin (the business that gave you access) from the list." };
+    : !adminId ? { ok: false, msg: "Choose your admin (the business that gave you access) from the list." }
+    : bizList.length > 0 && !bizId ? { ok: false, msg: "Now choose the business you work for." }
+    : { ok: true, msg: "Your account will be under this admin and business." };
   const c = { name: checkName(name), email: checkEmail(email), phone: phoneCheck, admin: adminCheck, password: checkNewPassword(password), confirm: checkConfirm(password, confirm) };
   const allOk = c.name.ok && c.email.ok && c.phone.ok && c.admin.ok && c.password.ok && c.confirm.ok && agree;
   const touch = (k: keyof typeof touched) => setTouched((t) => ({ ...t, [k]: true }));
@@ -56,7 +60,7 @@ export default function SignupPage() {
     setLoading(true);
     try {
       const r = await api<{ user?: { role?: string; admin_role?: string }; pending?: boolean; message?: string }>("/auth/signup", {
-        method: "POST", body: JSON.stringify({ name: name.trim().replace(/\s+/g, " "), email: email.trim().toLowerCase(), phone: phone.trim(), password, admin_id: adminId }),
+        method: "POST", body: JSON.stringify({ name: name.trim().replace(/\s+/g, " "), email: email.trim().toLowerCase(), phone: phone.trim(), password, admin_id: adminId, business_id: bizId }),
       });
       if (r.pending) setDone(r.message || "Your account was created and is waiting for approval.");
       else router.replace(homeFor(r.user?.role, r.user?.admin_role));
@@ -109,7 +113,7 @@ export default function SignupPage() {
             <AuthField icon={Building2} id="admin" value={adminQuery} placeholder="Your admin (type to search)" autoComplete="off"
               aria-label="Your admin" role="combobox" aria-expanded={adminOpen} aria-controls="admin-list"
               onFocus={() => setAdminOpen(true)} onBlur={() => setTimeout(() => setAdminOpen(false), 150)}
-              onChange={(e) => { setAdminQuery(e.target.value); setAdminId(null); setAdminOpen(true); touch("admin"); }}
+              onChange={(e) => { setAdminQuery(e.target.value); setAdminId(null); setBizId(null); setAdminOpen(true); touch("admin"); }}
               check={c.admin} show={touched.admin} />
             {adminOpen && (
               <ul id="admin-list" role="listbox"
@@ -118,13 +122,24 @@ export default function SignupPage() {
                 {adminMatches.map((a) => (
                   <li key={a.id} role="option" aria-selected={adminId === a.id}>
                     <button type="button" onMouseDown={(e) => e.preventDefault()}
-                      onClick={() => { setAdminId(a.id); setAdminQuery(adminLabel(a)); setAdminOpen(false); touch("admin"); }}
+                      onClick={() => { setAdminId(a.id); setAdminQuery(a.name); setBizId(null); setAdminOpen(false); touch("admin"); }}
                       className={`w-full rounded-lg px-3 py-2 text-left text-sm hover:bg-purple-500/20 ${adminId === a.id ? "bg-purple-500/25 text-white" : "text-slate-200"}`}>
                       <span className="font-semibold">{a.name}</span>{a.business && <span className="text-slate-400"> · {a.business}</span>}
                     </button>
                   </li>
                 ))}
               </ul>
+            )}
+            {adminId && bizList.length > 0 && (
+              <div className="mt-2">
+                <label htmlFor="business" className="mb-1 block text-xs text-slate-300">Which business do you work for?</label>
+                <select id="business" value={bizId ?? ""} onChange={(e) => { setBizId(e.target.value ? Number(e.target.value) : null); touch("admin"); }}
+                  className="sf-field !pl-4">
+                  <option value="">Choose your business…</option>
+                  {bizList.map((b) => <option key={b.id} value={b.id} disabled={b.full}>{b.name} ({b.type}){b.full ? " · no free places" : ""}</option>)}
+                </select>
+                <p className="mt-1 text-[11px] text-slate-400">You can post only for this business. Your admin can move you later.</p>
+              </div>
             )}
           </div>
         )}

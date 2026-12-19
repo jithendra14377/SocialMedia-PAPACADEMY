@@ -372,6 +372,9 @@ def build_router(pool, require_user, audit) -> APIRouter:
             if brand_id and not conn.execute("SELECT 1 FROM brands WHERE id=%s AND user_id=%s",
                                              (brand_id, user["id"])).fetchone():
                 brand_id = None
+        import business  # a user under an admin may only connect accounts for their own business
+        brand_id = business.guard_integration(user, brand_id, platform)
+        with pool.connection() as conn:
             conn.execute("DELETE FROM oauth_states WHERE created_at < NOW() - INTERVAL '15 minutes'")
             conn.execute("INSERT INTO oauth_states (state, user_id, platform, verifier, brand_id) VALUES (%s,%s,%s,%s,%s)",
                          (state, user["id"], platform, verifier, brand_id))
@@ -401,14 +404,17 @@ def build_router(pool, require_user, audit) -> APIRouter:
             return fail(str(e))
         uid, brand = row["user_id"], row["brand_id"]
         new = 0
+        import business
         with pool.connection() as conn:
+            if not brand:  # under an admin: new accounts belong to the user's own business
+                brand = business.primary_brand_id(conn, uid)
             for acc in found:
                 had = conn.execute("SELECT brand_id FROM platform_connections WHERE user_id=%s AND platform=%s "
                                    "AND external_id=%s", (uid, platform, acc["external_id"])).fetchone()
                 # The business you pressed Connect for gets the account, if this sign-in found just one.
                 # With several (e.g. 3 Facebook Pages) you link each one to its business on the Integrations page.
                 # An account you had already linked keeps its business.
-                b = had["brand_id"] if had else (brand if len(found) == 1 else None)
+                b = had["brand_id"] if had else (brand if len(found) == 1 or business.primary_brand_id(conn, uid) else None)
                 conn.execute(
                     "INSERT INTO platform_connections (user_id, platform, account_name, mode, token_enc, refresh_enc, "
                     "expires_at, external_id, brand_id) VALUES (%s,%s,%s,'live',%s,%s,%s,%s,%s) "

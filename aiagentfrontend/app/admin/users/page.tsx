@@ -3,13 +3,14 @@
 // The Super Admin sees every admin's users and can pick which admin a new user belongs to.
 import { useEffect, useMemo, useState } from "react";
 import {
-  Download, Eye, KeyRound, Pencil, Plus, Search, Trash2, Upload, UserCheck, UserMinus, UserPlus, Users, Crown,
+  Building2, Download, Eye, KeyRound, Pencil, Plus, Search, Trash2, Upload, UserCheck, UserMinus, UserPlus, Users, Crown,
 } from "lucide-react";
 import {
   Avatar, BarList, Donut, Empty, ErrorNote, Field, Kpi, Legend, LineChart, Loading, Meter, Modal, PAP, PageHeader, Pager, Panel,
   StatusBadge, Tabs, bytes, dateText, downloadCsv, limitText, num, send, title, useApi, useFlash,
 } from "@/components/admin/kit";
 import { timeAgo } from "@/lib/format";
+import { BUSINESS_TYPES } from "@/lib/business";
 
 type Summary = {
   kpi: { total: number; total_delta: number | null; active: number; active_delta: number | null; inactive: number; paid: number; new_month: number; new_delta: number | null };
@@ -22,7 +23,11 @@ type Row = {
   id: number; code: string; name: string; email: string; phone: string | null; plan: string; status: string; created_at: string;
   last_active_at: string | null; last_action_at: string | null; used: number; lim: number; usage_pct: number;
   adminid: number | null; admin_name: string | null;
+  business_id: number | null; business_name: string | null; business_label: string | null; strikes: number; restricted: boolean;
 };
+// The admin's businesses (set by the Super Admin). Every user works for one of them.
+type Biz = { id: number; name: string; label: string; status: string; user_limit: number; users: number; seats_left: number };
+type BizRes = { businesses: Biz[]; requests?: { id: number; kind: string; status: string; requested_name: string; requested_label: string; user_name: string | null; created_at: string }[] };
 type List = { items: Row[]; total: number; page: number; per_page: number };
 type Detail = Row & {
   plan_info: { id: number; name: string; limits: Record<string, number>; price_month: number };
@@ -70,6 +75,8 @@ export default function UsersPage() {
   const summary = useApi<Summary>("/admin/users/summary");
   const list = useApi<List>(`/admin/users?${params}`);
   const plans = useApi<Plan[]>("/admin/plans", 0);
+  const mine = useApi<BizRes>("/admin/my-businesses", 60000);
+  const [askBiz, setAskBiz] = useState(false);
 
   const s = summary.data;
   const planItems = useMemo(() => Object.entries(s?.by_plan ?? {}).map(([label, value]) => ({ label, value })), [s]);
@@ -109,6 +116,25 @@ export default function UsersPage() {
           <button type="button" onClick={() => setAdding(true)} className="sf-btn inline-flex h-10 items-center gap-2 px-4 text-sm"><Plus className="h-4 w-4" /> Add User</button>
         </>} />
       <ErrorNote text={summary.error || list.error} />
+
+      {!isSuper && (mine.data?.businesses.length ?? 0) > 0 && (
+        <Panel title="Your businesses" actions={<button type="button" onClick={() => setAskBiz(true)} className="sf-btn-ghost inline-flex h-9 items-center gap-2 px-3 text-xs"><Plus className="h-4 w-4" /> Ask for another business</button>}>
+          <p className="mb-2 text-xs text-violet-200/70">Set by the Super Admin. Every user works for one business and can post and connect accounts only for it.</p>
+          <div className="grid gap-2 sm:grid-cols-2 xl:grid-cols-4">
+            {mine.data?.businesses.map((b) => (
+              <div key={b.id} className="rounded-xl border border-violet-400/25 bg-white/5 p-3">
+                <div className="flex items-center gap-2 font-semibold"><Building2 className="h-4 w-4 text-purple-300" /> {b.name}</div>
+                <div className="text-xs text-violet-200/70">{b.label} · {b.users} of {b.user_limit} users{b.status !== "active" ? " · suspended" : ""}</div>
+                <div className="mt-2"><Meter used={b.users} limit={b.user_limit} /></div>
+              </div>
+            ))}
+          </div>
+          {(mine.data?.requests ?? []).filter((r) => r.status === "pending").length > 0 && (
+            <p className="mt-2 text-xs text-amber-200">Waiting for the Super Admin: {(mine.data?.requests ?? []).filter((r) => r.status === "pending")
+              .map((r) => r.kind === "new_business" ? `new business ${r.requested_name}` : `${r.user_name ?? "a user"} asks for ${r.requested_label}`).join("; ")}</p>
+          )}
+        </Panel>
+      )}
 
       {!s ? <Loading /> : (
         <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-5">
@@ -159,7 +185,7 @@ export default function UsersPage() {
               <thead><tr>
                 <th><input type="checkbox" className="sf-check" aria-label="Select all" checked={allChecked}
                   onChange={(e) => setSelected(e.target.checked ? Array.from(new Set([...selected, ...rows.map((r) => r.id)])) : selected.filter((id) => !rows.some((r) => r.id === id)))} /></th>
-                <th>User</th><th>User ID</th><th>Phone</th>{isSuper && <th>Admin</th>}<th>Plan</th><th>Status</th><th>Joined</th><th>Last Active</th><th>Usage</th><th className="text-right">Actions</th>
+                <th>User</th><th>User ID</th><th>Phone</th>{isSuper && <th>Admin</th>}<th>Business</th><th>Plan</th><th>Status</th><th>Joined</th><th>Last Active</th><th>Usage</th><th className="text-right">Actions</th>
               </tr></thead>
               <tbody>
                 {rows.map((u) => (
@@ -171,6 +197,9 @@ export default function UsersPage() {
                     <td className="text-violet-200/80">{u.code}</td>
                     <td className="whitespace-nowrap">{u.phone || "—"}</td>
                     {isSuper && <td className="whitespace-nowrap">{u.admin_name ? <>{u.admin_name} <span className="text-xs text-violet-200/60">#{u.adminid}</span></> : <span className="text-violet-200/50">No admin</span>}</td>}
+                    <td className="whitespace-nowrap">{u.business_name ? <>{u.business_name}<div className="text-xs text-violet-200/60">{u.business_label}</div></> : <span className="text-amber-300">Not chosen</span>}
+                      {u.restricted && <div className="text-[11px] text-red-300">restricted by Super Admin</div>}
+                      {!u.restricted && u.strikes > 0 && <div className="text-[11px] text-amber-300">{u.strikes} blocked attempt{u.strikes === 1 ? "" : "s"}</div>}</td>
                     <td>{u.plan}</td>
                     <td><StatusBadge status={u.status} /></td>
                     <td className="whitespace-nowrap">{dateText(u.created_at)}</td>
@@ -202,8 +231,9 @@ export default function UsersPage() {
       </div>
 
       {view !== null && <UserDrawer id={view} onClose={() => setView(null)} plans={plans.data ?? []} onChanged={refresh} flash={flash} />}
-      {editing && <EditUser row={editing} onClose={() => setEditing(null)} onSaved={async () => { setEditing(null); await refresh(); flash.ok("User saved."); }} flash={flash} />}
-      {adding && <AddUser plans={plans.data ?? []} admins={isSuper ? s?.admins ?? [] : null} onClose={() => setAdding(false)} onSaved={async () => { setAdding(false); await refresh(); flash.ok("User added."); }} flash={flash} />}
+      {editing && <EditUser row={editing} isSuper={isSuper} onClose={() => setEditing(null)} onSaved={async () => { setEditing(null); await refresh(); mine.reload(); flash.ok("User saved."); }} flash={flash} />}
+      {adding && <AddUser plans={plans.data ?? []} admins={isSuper ? s?.admins ?? [] : null} onClose={() => setAdding(false)} onSaved={async () => { setAdding(false); await refresh(); mine.reload(); flash.ok("User added."); }} flash={flash} />}
+      {askBiz && <AskBusiness onClose={() => setAskBiz(false)} onSent={() => { setAskBiz(false); mine.reload(); flash.ok("Sent to the Super Admin. You will get a notification with the answer."); }} flash={flash} />}
       {importing && <ImportUsers onClose={() => setImporting(false)} onDone={refresh} flash={flash} />}
     </div>
   );
@@ -211,12 +241,15 @@ export default function UsersPage() {
 
 type Flash = ReturnType<typeof useFlash>;
 
-function EditUser({ row, onClose, onSaved, flash }: { row: Row; onClose: () => void; onSaved: () => void; flash: Flash }) {
+function EditUser({ row, isSuper, onClose, onSaved, flash }: { row: Row; isSuper: boolean; onClose: () => void; onSaved: () => void; flash: Flash }) {
   const [f, setF] = useState({ name: row.name, email: row.email, phone: row.phone ?? "", status: row.status });
+  const [biz, setBiz] = useState(row.business_id ? String(row.business_id) : "");
+  const own = useApi<BizRes>(row.adminid ? `/admin/my-businesses${isSuper ? `?admin_id=${row.adminid}` : ""}` : null, 0);
   const [busy, setBusy] = useState(false);
   async function save() {
     setBusy(true);
-    try { await send(`/admin/users/${row.id}`, "PATCH", f); onSaved(); } catch (e) { flash.fail(e); } finally { setBusy(false); }
+    const moved = biz && Number(biz) !== row.business_id;
+    try { await send(`/admin/users/${row.id}`, "PATCH", moved ? { ...f, business_id: Number(biz) } : f); onSaved(); } catch (e) { flash.fail(e); } finally { setBusy(false); }
   }
   return (
     <Modal open onClose={onClose} title={`Edit ${row.name}`} footer={<>
@@ -229,7 +262,40 @@ function EditUser({ row, onClose, onSaved, flash }: { row: Row; onClose: () => v
           <Field label="Phone number"><input className="sf-input" value={f.phone} onChange={(e) => setF({ ...f, phone: e.target.value })} placeholder="+91 …" /></Field>
           <Field label="Status"><select className="sf-input" value={f.status} onChange={(e) => setF({ ...f, status: e.target.value })}>{STATUSES.map((r) => <option key={r} value={r}>{title(r)}</option>)}</select></Field>
         </div>
+        {(own.data?.businesses.length ?? 0) > 0 && (
+          <Field label="Business" hint="Moving a user to another business is recorded and the Super Admin is told.">
+            <select className="sf-input" value={biz} onChange={(e) => setBiz(e.target.value)}>
+              {!row.business_id && <option value="">Choose…</option>}
+              {own.data?.businesses.map((b) => <option key={b.id} value={b.id} disabled={b.id !== row.business_id && (b.seats_left <= 0 || b.status !== "active")}>
+                {b.name} ({b.label}) · {b.users}/{b.user_limit}{b.id !== row.business_id && b.seats_left <= 0 ? " · full" : ""}</option>)}
+            </select>
+          </Field>
+        )}
         <p className="text-xs text-violet-200/65">Suspended, pending and inactive users are signed out and cannot sign in.</p>
+      </div>
+    </Modal>
+  );
+}
+
+function AskBusiness({ onClose, onSent, flash }: { onClose: () => void; onSent: () => void; flash: Flash }) {
+  const [f, setF] = useState({ business_name: "", business_type: "other", user_limit: 5, reason: "" });
+  const [busy, setBusy] = useState(false);
+  async function save() {
+    setBusy(true);
+    try { await send("/admin/business-requests", "POST", f); onSent(); } catch (e) { flash.fail(e); } finally { setBusy(false); }
+  }
+  return (
+    <Modal open onClose={onClose} title="Ask the Super Admin for another business" footer={<>
+      <button type="button" onClick={onClose} className="sf-btn-ghost h-10 px-4 text-sm">Cancel</button>
+      <button type="button" disabled={busy || f.business_name.trim().length < 2} onClick={save} className="sf-btn h-10 px-4 text-sm">Send request</button></>}>
+      <div className="space-y-3">
+        <Field label="Business name"><input className="sf-input" value={f.business_name} onChange={(e) => setF({ ...f, business_name: e.target.value })} placeholder="Suresh Restaurant" /></Field>
+        <div className="grid grid-cols-2 gap-3">
+          <Field label="Business type"><select className="sf-input" value={f.business_type} onChange={(e) => setF({ ...f, business_type: e.target.value })}>
+            {BUSINESS_TYPES.map((t) => <option key={t.key} value={t.key}>{t.label}</option>)}</select></Field>
+          <Field label="Users needed"><input className="sf-input" type="number" min={0} value={f.user_limit} onChange={(e) => setF({ ...f, user_limit: Number(e.target.value) })} /></Field>
+        </div>
+        <Field label="Why (optional)"><input className="sf-input" value={f.reason} onChange={(e) => setF({ ...f, reason: e.target.value })} placeholder="We opened a new restaurant" /></Field>
       </div>
     </Modal>
   );
@@ -238,13 +304,17 @@ function EditUser({ row, onClose, onSaved, flash }: { row: Row; onClose: () => v
 function AddUser({ plans, admins, onClose, onSaved, flash }: {
   plans: Plan[]; admins: Summary["admins"] | null; onClose: () => void; onSaved: () => void; flash: Flash;
 }) {
-  const [f, setF] = useState({ name: "", email: "", phone: "", password: "", plan: "Free Plan", status: "active", admin_id: "" });
+  const [f, setF] = useState({ name: "", email: "", phone: "", password: "", plan: "Free Plan", status: "active", admin_id: "", business_id: "" });
   const [busy, setBusy] = useState(false);
+  // the admin's businesses: his own, or (for the Super Admin) those of the admin picked above
+  const bz = useApi<BizRes>(admins ? (f.admin_id ? `/admin/my-businesses?admin_id=${f.admin_id}` : null) : "/admin/my-businesses", 0);
+  const list = admins && !f.admin_id ? [] : bz.data?.businesses ?? [];
   async function save() {
     setBusy(true);
     try {
-      const { admin_id, ...rest } = f;
-      await send("/admin/users", "POST", { ...rest, email: f.email.trim().toLowerCase(), admin_id: admin_id ? Number(admin_id) : null });
+      const { admin_id, business_id, ...rest } = f;
+      await send("/admin/users", "POST", { ...rest, email: f.email.trim().toLowerCase(), admin_id: admin_id ? Number(admin_id) : null,
+        business_id: business_id ? Number(business_id) : null });
       onSaved();
     } catch (e) { flash.fail(e); } finally { setBusy(false); }
   }
@@ -258,8 +328,17 @@ function AddUser({ plans, admins, onClose, onSaved, flash }: {
         <Field label="Phone number"><input className="sf-input" value={f.phone} onChange={(e) => setF({ ...f, phone: e.target.value })} placeholder="+91 98765 43210" /></Field>
         {admins && (
           <Field label="Admin this user belongs to">
-            <select className="sf-input" value={f.admin_id} onChange={(e) => setF({ ...f, admin_id: e.target.value })}>
+            <select className="sf-input" value={f.admin_id} onChange={(e) => setF({ ...f, admin_id: e.target.value, business_id: "" })}>
               <option value="">No admin</option>{admins.map((a) => <option key={a.id} value={a.id}>{a.name} (ID {a.id}){a.company ? ` · ${a.company}` : ""}</option>)}
+            </select>
+          </Field>
+        )}
+        {list.length > 0 && (
+          <Field label="Business this user works for" hint="The user can post and connect accounts only for this business.">
+            <select className="sf-input" value={f.business_id} onChange={(e) => setF({ ...f, business_id: e.target.value })}>
+              <option value="">Choose a business…</option>
+              {list.map((b) => <option key={b.id} value={b.id} disabled={b.seats_left <= 0 || b.status !== "active"}>
+                {b.name} ({b.label}) · {b.users}/{b.user_limit} users{b.seats_left <= 0 ? " · full" : b.status !== "active" ? " · suspended" : ""}</option>)}
             </select>
           </Field>
         )}
@@ -277,7 +356,7 @@ function AddUser({ plans, admins, onClose, onSaved, flash }: {
 }
 
 function ImportUsers({ onClose, onDone, flash }: { onClose: () => void; onDone: () => void; flash: Flash }) {
-  const [csv, setCsv] = useState("name,email,phone,plan\n");
+  const [csv, setCsv] = useState("name,email,phone,plan,business\n");
   const [result, setResult] = useState<{ created: { email: string; temporary_password: string }[]; skipped: { row: number; reason: string }[] } | null>(null);
   const [busy, setBusy] = useState(false);
   async function run() {
@@ -407,7 +486,7 @@ function UserDrawer({ id, onClose, plans, onChanged, flash }: { id: number; onCl
               {d.status !== "suspended"
                 ? <button type="button" disabled={busy} className="sf-btn-ghost h-10 px-4 text-sm" onClick={() => run(() => send(`/admin/users/${d.id}`, "PATCH", { status: "suspended" }), "User suspended.")}>Suspend user</button>
                 : <button type="button" disabled={busy} className="sf-btn-ghost h-10 px-4 text-sm" onClick={() => run(() => send(`/admin/users/${d.id}`, "PATCH", { status: "active" }), "User activated.")}>Activate user</button>}
-              <button type="button" disabled={busy} className="inline-flex h-10 items-center gap-2 rounded-xl border border-red-400/40 bg-red-500/10 px-4 text-sm text-red-200 hover:bg-red-500/20"
+              <button type="button" disabled={busy} className="inline-flex h-10 items-center gap-2 rounded-xl border border-red-400/40 bg-red-500/10 px-4 text-sm text-red-300 hover:bg-red-500/20"
                 onClick={() => { if (window.confirm(`Delete ${d.name} and all their content? This cannot be undone.`)) run(() => send(`/admin/users/${d.id}`, "DELETE").then(onClose), "User deleted."); }}>
                 <Trash2 className="h-4 w-4" /> Delete user
               </button>

@@ -9,6 +9,7 @@ import {
 } from "lucide-react";
 import { LogoMark } from "@/components/LogoMark";
 import { ThemeToggle } from "@/components/ThemeToggle";
+import { BusinessPermission } from "@/components/BusinessPermission";
 import { SwitchPortalButton } from "@/components/SwitchPortal";
 import { api } from "@/lib/api";
 import { timeAgo } from "@/lib/format";
@@ -243,12 +244,13 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
             </div>
           ))}
           {showBanner && (
-            <div className="mb-3 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-amber-400/40 bg-amber-400/10 px-4 py-2.5 text-sm text-amber-100">
+            <div className="mb-3 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-amber-400/40 bg-amber-400/10 px-4 py-2.5 text-sm text-amber-200">
               <span>No social media account is connected yet. Go to the <b>Integrations</b> tab and connect first.</span>
               <Link href="/app/integrations" className="sf-btn px-4 py-1.5 text-xs">Go to Integrations</Link>
             </div>
           )}
           {children}
+          <BusinessPermission />
         </main>
       </div>
     </div>

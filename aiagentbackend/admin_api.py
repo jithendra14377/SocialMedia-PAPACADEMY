@@ -22,6 +22,7 @@ from pydantic import BaseModel
 
 import media
 import limits
+import business
 from accounts import admin_id_of, can_manage_user, clean_phone, is_super, owner_scope, users_scope
 from settings_mail import APP_NAME, email_welcome, login_url, send_mail, smtp_config, smtp_ready
 from settings_mail import SYSTEM_DEFAULTS, get_system, get_workspace, save_system
@@ -121,6 +122,7 @@ class NewUserIn(BaseModel):
     plan: str = "Free Plan"
     status: str = "active"
     admin_id: int | None = None      # only used when the super admin creates a user
+    business_id: int | None = None   # which of the admin's businesses the user works for (required when he has any)
 
 
 class UserEditIn(BaseModel):
@@ -128,6 +130,7 @@ class UserEditIn(BaseModel):
     email: str | None = None
     phone: str | None = None
     status: str | None = None
+    business_id: int | None = None   # move the user to another business of the same admin
 
 
 class ChangePlanIn(BaseModel):
@@ -355,15 +358,19 @@ def build_router(pool, require_super, audit, notify, notify_admins, check_passwo
             rows = conn.execute(
                 f"""SELECT u.userid AS id, u.userfullname AS name, u.useremail AS email, u.userphonenumber AS phone,
                        u.plan, 'user' AS team_role, u.status, u.created_at, u.last_active_at,
-                       u.adminid, a.adminfullname AS admin_name,
+                       u.adminid, a.adminfullname AS admin_name, u.business_id, bz.name AS business_name,
+                       bz.business_type, u.business_strikes AS strikes,
+                       (u.restrict_integrate OR u.restrict_generate OR u.restrict_publish) AS restricted,
                        (SELECT COUNT(*) FROM content_jobs j WHERE j.owner_id=u.userid AND j.created_at >= %(ms)s) AS used,
                        COALESCE((SELECT (pl.limits->>'ai_content')::int FROM plans pl WHERE pl.name=u.plan), 50) AS lim,
                        (SELECT MAX(l.created_at) FROM audit_log l WHERE l.actor_id=u.userid) AS last_action_at
                     FROM users u LEFT JOIN admins a ON a.adminid = u.adminid
+                    LEFT JOIN admin_businesses bz ON bz.id = u.business_id
                     WHERE {sql_where} ORDER BY u.created_at DESC LIMIT %(lim)s OFFSET %(off)s""", p).fetchall()
         for x in rows:
             x["code"] = user_code(x["id"])
             x["usage_pct"] = limits.pct(x["used"], x["lim"])
+            x["business_label"] = business.label(x["business_type"]) if x["business_type"] else None
         return {"items": rows, "total": total, "page": page, "per_page": per_page}
 
     @r.get("/users/{uid}")
@@ -372,8 +379,11 @@ def build_router(pool, require_super, audit, notify, notify_admins, check_passwo
             own_user(conn, user, uid)
             u = conn.execute(
                 "SELECT u.userid AS id, u.userfullname AS name, u.useremail AS email, u.userphonenumber AS phone, u.plan, "
-                "'user' AS team_role, u.status, u.created_at, u.last_active_at, u.adminid, a.adminfullname AS admin_name "
-                "FROM users u LEFT JOIN admins a ON a.adminid = u.adminid WHERE u.userid=%s", (uid,)).fetchone()
+                "'user' AS team_role, u.status, u.created_at, u.last_active_at, u.adminid, a.adminfullname AS admin_name, "
+                "u.business_id, bz.name AS business_name, bz.business_type, u.business_strikes AS strikes, "
+                "u.restrict_integrate, u.restrict_generate, u.restrict_publish "
+                "FROM users u LEFT JOIN admins a ON a.adminid = u.adminid "
+                "LEFT JOIN admin_businesses bz ON bz.id = u.business_id WHERE u.userid=%s", (uid,)).fetchone()
             plan = limits.plan_for(conn, u["plan"])
             used = limits.usage_for(pool, conn, uid)
             totals = conn.execute(
@@ -422,14 +432,17 @@ def build_router(pool, require_super, audit, notify, notify_admins, check_passwo
                 raise HTTPException(400, "That admin does not exist.")
             if conn.execute("SELECT 1 FROM users WHERE useremail=%s", (email,)).fetchone():
                 raise HTTPException(409, "A user with this email already exists.")
+            # every user works for ONE business of the admin, within that business's user limit
+            biz_id = business.check_seat(conn, owner, body.business_id, required=True)
         pw = bcrypt.hashpw(body.password.encode(), bcrypt.gensalt()).decode()
         try:
             with pool.connection() as conn:
                 new = conn.execute(
-                    "INSERT INTO users (userfullname, useremail, userphonenumber, userpasswordhash, adminid, plan, status) "
-                    "VALUES (%s,%s,%s,%s,%s,%s,%s) RETURNING userid",
-                    (name, email, phone, pw, owner, body.plan, body.status)).fetchone()
-                audit(conn, user["id"], "user_created", None, {"user_id": new["userid"], "email": email, "plan": body.plan})
+                    "INSERT INTO users (userfullname, useremail, userphonenumber, userpasswordhash, adminid, plan, status, business_id) "
+                    "VALUES (%s,%s,%s,%s,%s,%s,%s,%s) RETURNING userid",
+                    (name, email, phone, pw, owner, body.plan, body.status, biz_id)).fetchone()
+                audit(conn, user["id"], "user_created", None, {"user_id": new["userid"], "email": email, "plan": body.plan,
+                                                               "business_id": biz_id})
         except psycopg.errors.UniqueViolation:
             raise HTTPException(409, "A user with this email already exists.")
         email_welcome(pool, "user", name, email, new["userid"], created_by=user["name"])
@@ -453,12 +466,28 @@ def build_router(pool, require_super, audit, notify, notify_admins, check_passwo
             if body.status not in USER_STATUSES:
                 raise HTTPException(400, "Unknown status.")
             sets.append("status=%(status)s"); p["status"] = body.status
-        if not sets:
+        if not sets and body.business_id is None:
             return {"ok": True}
         try:
             with pool.connection() as conn:
                 own_user(conn, user, uid)
+                if body.business_id is not None:   # an authorized move: recorded, and the Super Admin is told
+                    old = conn.execute("SELECT u.adminid, u.business_id, u.userfullname, b.name FROM users u "
+                                       "LEFT JOIN admin_businesses b ON b.id=u.business_id WHERE u.userid=%s", (uid,)).fetchone()
+                    if old["business_id"] != body.business_id:
+                        bid = business.check_seat(conn, old["adminid"], body.business_id, required=True, moving_user=uid)
+                        sets.append("business_id=%(bid)s"); p["bid"] = bid
+                        new_name = conn.execute("SELECT name FROM admin_businesses WHERE id=%s", (bid,)).fetchone()["name"]
+                        business.notify_supers(conn, "business_moved",
+                                               f"{user['name']} moved {old['userfullname']} (User ID {uid}) from "
+                                               f"{old['name'] or 'no business'} to {new_name}.")
+                        notify(conn, "user", uid, "business_changed", "business", None,
+                               f"Your admin moved you to the business {new_name}.")
+                if not sets:
+                    return {"ok": True}
                 conn.execute(f"UPDATE users SET {', '.join(sets)}, updated_at=NOW() WHERE userid=%(id)s", p)
+                if "bid" in p:
+                    business.sync_brands(conn, uid, business.user_state(conn, uid))
                 audit(conn, user["id"], "user_updated", None,
                       {"user_id": uid, **{k: v for k, v in body.model_dump().items() if v is not None}})
                 if body.status in ("suspended", "inactive"):
@@ -551,7 +580,8 @@ def build_router(pool, require_super, audit, notify, notify_admins, check_passwo
 
     @r.post("/users/import")
     def import_users(body: ImportIn, user=Depends(require_super)):
-        """CSV columns: name,email,phone[,plan]. Each new user gets a random password, returned once."""
+        """CSV columns: name,email,phone[,plan][,business]. Each new user gets a random password, returned once.
+        The business column is needed when the admin has more than one business."""
         rows = list(csv.reader(io.StringIO(body.csv.strip())))
         if rows and rows[0] and rows[0][0].strip().lower() == "name":
             rows = rows[1:]
@@ -562,6 +592,7 @@ def build_router(pool, require_super, audit, notify, notify_admins, check_passwo
         owner = admin_id(user)
         with pool.connection() as conn:
             plan_names = {x["name"] for x in conn.execute("SELECT name FROM plans").fetchall()}
+            bizs = conn.execute("SELECT id, name FROM admin_businesses WHERE admin_id=%s", (owner,)).fetchall() if owner else []
         created, skipped = [], []
         for i, row in enumerate(rows, 1):
             name = (row[0] if len(row) > 0 else "").strip()
@@ -577,13 +608,25 @@ def build_router(pool, require_super, audit, notify, notify_admins, check_passwo
             if not (2 <= len(name) <= 100 and EMAIL_RE.match(email)) or plan not in plan_names or phone is None:
                 skipped.append({"row": i, "email": email, "reason": "invalid name, email, phone or plan"})
                 continue
+            bname = (row[4] if len(row) > 4 else "").strip().lower()
+            pick = [b for b in bizs if b["name"].lower() == bname] if bname else (bizs if len(bizs) == 1 else [])
+            if bizs and not pick:
+                skipped.append({"row": i, "email": email, "reason": "5th column must be one of your business names"})
+                continue
+            try:
+                with pool.connection() as conn:
+                    biz_id = business.check_seat(conn, owner, pick[0]["id"], required=True) if pick else None
+            except HTTPException as e:
+                skipped.append({"row": i, "email": email, "reason": str(e.detail)})
+                continue
             pw = secrets.token_urlsafe(9) + "7a"
             try:
                 with pool.connection() as conn:
                     new = conn.execute(
-                        "INSERT INTO users (userfullname, useremail, userphonenumber, userpasswordhash, adminid, plan) "
-                        "VALUES (%s,%s,%s,%s,%s,%s) RETURNING userid",
-                        (name, email, phone, bcrypt.hashpw(pw.encode(), bcrypt.gensalt()).decode(), owner, plan)).fetchone()
+                        "INSERT INTO users (userfullname, useremail, userphonenumber, userpasswordhash, adminid, plan, business_id) "
+                        "VALUES (%s,%s,%s,%s,%s,%s,%s) RETURNING userid",
+                        (name, email, phone, bcrypt.hashpw(pw.encode(), bcrypt.gensalt()).decode(), owner, plan,
+                         biz_id)).fetchone()
                 created.append({"id": new["userid"], "name": name, "email": email, "plan": plan, "role": "user",
                                 "temporary_password": pw})
                 email_welcome(pool, "user", name, email, new["userid"], created_by=user["name"])

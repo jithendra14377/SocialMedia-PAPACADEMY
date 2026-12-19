@@ -16,7 +16,7 @@ export function ContentChoicePrompt({ open, onNormal, onViral, onClose }: {
 
   if (!open) return null;
   return createPortal(
-    <div className="fixed inset-0 z-[100] grid place-items-center bg-black/70 p-4">
+    <div className="sf-bg fixed inset-0 z-[100] grid place-items-center p-4" style={{ background: "rgba(0,0,0,0.70)" }}>
       <div role="dialog" aria-modal="true" aria-label="Choose normal or viral content"
         className="sf-panel w-full max-w-md p-6 text-center text-white">
         <h2 className="text-lg font-bold">Your content is ready</h2>

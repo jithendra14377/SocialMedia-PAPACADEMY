@@ -14,7 +14,7 @@ export function ApprovalPrompt({ open, busy, onOk, onCancel }: {
 
   if (!open) return null;
   return createPortal(
-    <div className="fixed inset-0 z-[100] grid place-items-center bg-black/70 p-4">
+    <div className="sf-bg fixed inset-0 z-[100] grid place-items-center p-4" style={{ background: "rgba(0,0,0,0.70)" }}>
       <div role="alertdialog" aria-modal="true" aria-label="Send for approval"
         className="sf-panel w-full max-w-sm p-6 text-center text-white">
         <h2 className="text-lg font-bold">It&apos;s going to approval for admin</h2>

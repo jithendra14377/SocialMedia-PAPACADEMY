@@ -4,20 +4,25 @@
 // A new admin gets Admin Dashboard, Approval Workflows and User Management; other tabs are turned on in Permissions.
 import Link from "next/link";
 import { useState } from "react";
-import { KeyRound, Pencil, Plus, Search, Trash2, Users } from "lucide-react";
+import { Building2, KeyRound, Pencil, Plus, Search, Trash2, Users, X } from "lucide-react";
 import {
   Avatar, Badge, Empty, ErrorNote, Field, Loading, Modal, Panel, Tabs, dateText, send, useApi, useFlash,
 } from "@/components/admin/kit";
 import { timeAgo } from "@/lib/format";
 import { useQueryParam } from "@/lib/useQueryParam";
+import { BUSINESS_TYPES } from "@/lib/business";
 
 type Admin = {
   id: number; name: string; email: string; business_type: string | null; phone: string | null;
   is_active: boolean; created_at: string; last_login_at: string | null; last_action_at: string | null;
   created_by: string | null; users: number; active_users: number; tabs: number;
+  businesses: Biz[];
 };
+type Biz = { id: number; name: string; type: string; label: string; user_limit: number; status: string; users: number };
+type Row = { name: string; business_type: string; user_limit: number };
 
-const EMPTY = { name: "", business_type: "", email: "", phone: "", password: "" };
+const NEW_ROW: Row = { name: "", business_type: "real_estate", user_limit: 5 };
+const EMPTY = { name: "", email: "", phone: "", password: "" };
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 const PHONE_OK = (p: string) => { const d = p.replace(/\D/g, ""); return d.length >= 7 && d.length <= 15; };
 
@@ -32,10 +37,12 @@ export default function SuperAdmins() {
   const creating = createState ?? !!askedNew;
 
   const [form, setForm] = useState(EMPTY);
+  const [rows0, setRows0] = useState<Row[]>([{ ...NEW_ROW }]);
+  const [bizFor, setBizFor] = useState<Admin | null>(null);
   const [formError, setFormError] = useState("");
   const [saving, setSaving] = useState(false);
   const [editFor, setEditFor] = useState<Admin | null>(null);
-  const [edit, setEdit] = useState({ name: "", business_type: "", email: "", phone: "" });
+  const [edit, setEdit] = useState({ name: "", email: "", phone: "" });
   const [editError, setEditError] = useState("");
   const [pwFor, setPwFor] = useState<Admin | null>(null);
   const [newPw, setNewPw] = useState("");
@@ -43,20 +50,27 @@ export default function SuperAdmins() {
   const [delWord, setDelWord] = useState("");
 
   function openCreate() {
-    setCreating(true); setFormError(""); setForm(EMPTY);
+    setCreating(true); setFormError(""); setForm(EMPTY); setRows0([{ ...NEW_ROW }]);
   }
 
   async function create() {
     setFormError("");
     if (form.name.trim().length < 2) return setFormError("Enter the admin's full name.");
-    if (form.business_type.trim().length < 2) return setFormError("Enter the business type, for example Restaurant, Real estate or Education.");
+    if (rows0.length === 0) return setFormError("Add at least one business.");
+    for (const [i, r] of rows0.entries()) {
+      if (r.name.trim().length < 2) return setFormError(`Business ${i + 1}: enter its name, for example Suresh Properties.`);
+      if (!(r.user_limit >= 0)) return setFormError(`Business ${i + 1}: enter how many users it may have.`);
+    }
     if (!EMAIL_RE.test(form.email.trim())) return setFormError("Enter a valid email address.");
     if (!PHONE_OK(form.phone)) return setFormError("Enter a phone number (7 to 15 digits, with country code).");
     if (form.password.length < 8 || !/[A-Za-z]/.test(form.password) || !/\d/.test(form.password))
       return setFormError("Password must be at least 8 characters with a letter and a number.");
     setSaving(true);
     try {
-      const res = await send<{ adminid: number }>("/super/admins", "POST", { ...form, email: form.email.trim().toLowerCase() });
+      const res = await send<{ adminid: number }>("/super/admins", "POST", {
+        ...form, email: form.email.trim().toLowerCase(),
+        businesses: rows0.map((r) => ({ ...r, name: r.name.trim(), user_limit: Number(r.user_limit) || 0 })),
+      });
       flash.ok(`Admin ${form.name} created with Admin ID ${res.adminid}. A welcome email was sent to ${form.email.trim().toLowerCase()}.`);
       setCreating(false);
       setForm(EMPTY);
@@ -70,14 +84,13 @@ export default function SuperAdmins() {
 
   function openEdit(a: Admin) {
     setEditFor(a); setEditError("");
-    setEdit({ name: a.name, business_type: a.business_type ?? "", email: a.email, phone: a.phone ?? "" });
+    setEdit({ name: a.name, email: a.email, phone: a.phone ?? "" });
   }
 
   async function saveEdit() {
     if (!editFor) return;
     setEditError("");
     if (edit.name.trim().length < 2) return setEditError("Enter the admin's full name.");
-    if (edit.business_type.trim().length < 2) return setEditError("Enter the business type.");
     if (!EMAIL_RE.test(edit.email.trim())) return setEditError("Enter a valid email address.");
     if (!PHONE_OK(edit.phone)) return setEditError("Enter a phone number (7 to 15 digits).");
     try {
@@ -151,7 +164,7 @@ export default function SuperAdmins() {
             <table className="sf-table w-full text-sm">
               <thead>
                 <tr className="text-left">
-                  <th className="px-3 py-2">Admin</th><th className="px-3 py-2">Business type</th><th className="px-3 py-2">Phone</th>
+                  <th className="px-3 py-2">Admin</th><th className="px-3 py-2">Businesses</th><th className="px-3 py-2">Phone</th>
                   <th className="px-3 py-2">Users</th><th className="px-3 py-2">Tabs</th><th className="px-3 py-2">Status</th>
                   <th className="px-3 py-2">Created</th><th className="px-3 py-2">Last activity</th><th className="px-3 py-2 text-right">Actions</th>
                 </tr>
@@ -168,7 +181,18 @@ export default function SuperAdmins() {
                         </div>
                       </div>
                     </td>
-                    <td className="px-3 py-2.5">{a.business_type || <span className="text-violet-200/50">—</span>}</td>
+                    <td className="px-3 py-2.5">
+                      {a.businesses.length === 0 ? <span className="text-violet-200/50">—</span> : (
+                        <div className="space-y-0.5">
+                          {a.businesses.map((b) => (
+                            <div key={b.id} className="whitespace-nowrap text-xs">
+                              <b className="text-sm">{b.name}</b> <span className="text-violet-200/65">· {b.label} · {b.users}/{b.user_limit} users</span>
+                              {b.status !== "active" && <span className="ml-1"><Badge tone="red">Suspended</Badge></span>}
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                    </td>
                     <td className="px-3 py-2.5 whitespace-nowrap">{a.phone || <span className="text-violet-200/50">—</span>}</td>
                     <td className="px-3 py-2.5">
                       <Link href={`/super/users?admin=${a.id}`} className="inline-flex items-center gap-1 hover:underline">
@@ -186,6 +210,7 @@ export default function SuperAdmins() {
                     <td className="px-3 py-2.5">
                       <div className="flex justify-end gap-1.5 whitespace-nowrap">
                         <button type="button" onClick={() => openEdit(a)} className="sf-btn-ghost flex items-center gap-1 px-2.5 py-1.5 text-xs"><Pencil className="h-3.5 w-3.5" /> Edit</button>
+                        <button type="button" onClick={() => setBizFor(a)} className="sf-btn-ghost flex items-center gap-1 px-2.5 py-1.5 text-xs"><Building2 className="h-3.5 w-3.5" /> Businesses</button>
                         <Link href={`/super/permissions?admin=${a.id}`} className="sf-btn-ghost flex items-center gap-1 px-2.5 py-1.5 text-xs"><KeyRound className="h-3.5 w-3.5" /> Tabs</Link>
                         <Link href={`/admin/audit?admin=${a.id}`} className="sf-btn-ghost px-2.5 py-1.5 text-xs">Activity</Link>
                         <button type="button" onClick={() => { setPwFor(a); setNewPw(""); }} className="sf-btn-ghost px-2.5 py-1.5 text-xs">Reset password</button>
@@ -210,7 +235,6 @@ export default function SuperAdmins() {
         </>}>
         <div className="grid gap-3 sm:grid-cols-2">
           <Field label="Full name"><input value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} className="sf-input h-10 w-full" placeholder="Suresh Kumar" /></Field>
-          <Field label="Business type"><input value={form.business_type} onChange={(e) => setForm({ ...form, business_type: e.target.value })} className="sf-input h-10 w-full" placeholder="Restaurant, Real estate, Education…" /></Field>
           <Field label="Email (they sign in with this)"><input type="email" value={form.email} onChange={(e) => setForm({ ...form, email: e.target.value })} className="sf-input h-10 w-full" placeholder="suresh@company.com" /></Field>
           <Field label="Phone number"><input value={form.phone} onChange={(e) => setForm({ ...form, phone: e.target.value })} className="sf-input h-10 w-full" placeholder="+91 98765 43210" /></Field>
           <div className="sm:col-span-2">
@@ -218,6 +242,33 @@ export default function SuperAdmins() {
               <input type="password" value={form.password} onChange={(e) => setForm({ ...form, password: e.target.value })} className="sf-input h-10 w-full" autoComplete="new-password" />
             </Field>
           </div>
+        </div>
+        <div className="mt-4 rounded-xl border border-violet-400/30 bg-white/5 p-3">
+          <div className="mb-2 flex items-center gap-2">
+            <Building2 className="h-4 w-4 text-purple-300" />
+            <h3 className="mr-auto text-sm font-bold">Businesses of this admin <span className="font-normal text-violet-200/70">({rows0.length})</span></h3>
+            <span className="text-xs text-violet-200/70">Total users allowed: <b>{rows0.reduce((n, r) => n + (Number(r.user_limit) || 0), 0)}</b></span>
+          </div>
+          <p className="mb-2 text-xs text-violet-200/70">Every user the admin creates works for ONE of these businesses, and can post only for it.</p>
+          <div className="space-y-2">
+            {rows0.map((r, i) => (
+              <div key={i} className="grid gap-2 rounded-lg border border-violet-400/20 bg-black/15 p-2 sm:grid-cols-[1fr_12rem_7rem_auto]">
+                <input aria-label={`Business ${i + 1} name`} value={r.name} placeholder={i === 0 ? "Suresh Properties" : "Business name"} maxLength={80}
+                  onChange={(e) => setRows0(rows0.map((x, k) => (k === i ? { ...x, name: e.target.value } : x)))} className="sf-input h-10 w-full" />
+                <select aria-label={`Business ${i + 1} type`} value={r.business_type}
+                  onChange={(e) => setRows0(rows0.map((x, k) => (k === i ? { ...x, business_type: e.target.value } : x)))} className="sf-input h-10 w-full">
+                  {BUSINESS_TYPES.map((t) => <option key={t.key} value={t.key}>{t.label}</option>)}
+                </select>
+                <input aria-label={`Business ${i + 1} users allowed`} type="number" min={0} max={10000} value={r.user_limit} title="Users allowed"
+                  onChange={(e) => setRows0(rows0.map((x, k) => (k === i ? { ...x, user_limit: Number(e.target.value) } : x)))} className="sf-input h-10 w-full" />
+                <button type="button" aria-label={`Remove business ${i + 1}`} disabled={rows0.length === 1}
+                  onClick={() => setRows0(rows0.filter((_, k) => k !== i))} className="grid h-10 w-10 place-items-center rounded-lg text-red-300 hover:bg-red-500/15 disabled:opacity-30"><X className="h-4 w-4" /></button>
+              </div>
+            ))}
+          </div>
+          <div className="mt-1 hidden gap-2 px-2 text-[11px] text-violet-200/60 sm:grid sm:grid-cols-[1fr_12rem_7rem_auto]"><span>Business name</span><span>Business type</span><span>Users allowed</span><span className="w-10" /></div>
+          <button type="button" onClick={() => setRows0([...rows0, { ...NEW_ROW, business_type: "other" }])} disabled={rows0.length >= 20}
+            className="mt-2 flex items-center gap-1.5 rounded-xl border border-violet-400/40 px-3 py-1.5 text-xs hover:bg-white/10"><Plus className="h-3.5 w-3.5" /> Add another business</button>
         </div>
         <p className="mt-3 rounded-lg bg-white/5 px-3 py-2 text-xs text-violet-200/75">
           The Admin ID is made automatically. The new admin gets <b>Admin Dashboard</b>, <b>Approval Workflows</b> and <b>User Management</b>
@@ -233,7 +284,6 @@ export default function SuperAdmins() {
         </>}>
         <div className="grid gap-3 sm:grid-cols-2">
           <Field label="Full name"><input value={edit.name} onChange={(e) => setEdit({ ...edit, name: e.target.value })} className="sf-input h-10 w-full" /></Field>
-          <Field label="Business type"><input value={edit.business_type} onChange={(e) => setEdit({ ...edit, business_type: e.target.value })} className="sf-input h-10 w-full" /></Field>
           <Field label="Email"><input type="email" value={edit.email} onChange={(e) => setEdit({ ...edit, email: e.target.value })} className="sf-input h-10 w-full" /></Field>
           <Field label="Phone number"><input value={edit.phone} onChange={(e) => setEdit({ ...edit, phone: e.target.value })} className="sf-input h-10 w-full" /></Field>
         </div>
@@ -264,7 +314,66 @@ export default function SuperAdmins() {
           <Field label="Type DELETE to confirm"><input value={delWord} onChange={(e) => setDelWord(e.target.value)} className="sf-input h-10 w-full" /></Field>
         </div>
       </Modal>
+      {bizFor && <BusinessesModal admin={bizFor} onClose={() => { setBizFor(null); reload(); }} flash={flash} />}
       {flash.node}
     </div>
+  );
+}
+
+// Super Admin > Admins > Businesses: add, rename, change type or users allowed, suspend, delete
+function BusinessesModal({ admin, onClose, flash }: { admin: Admin; onClose: () => void; flash: ReturnType<typeof useFlash> }) {
+  const { data, reload } = useApi<{ businesses: Biz[] }>(`/super/admins/${admin.id}/businesses`, 0);
+  const [edits, setEdits] = useState<Record<number, Row>>({});
+  const [add, setAdd] = useState<Row>({ ...NEW_ROW, business_type: "other" });
+  const [err, setErr] = useState("");
+  const list = data?.businesses ?? [];
+  const row = (b: Biz): Row => edits[b.id] ?? { name: b.name, business_type: b.type, user_limit: b.user_limit };
+  async function run(fn: () => Promise<unknown>, ok: string) {
+    setErr("");
+    try { await fn(); flash.ok(ok); setEdits({}); reload(); } catch (e) { setErr((e as Error).message); }
+  }
+  return (
+    <Modal open onClose={onClose} title={`Businesses of ${admin.name} · ID ${admin.id}`} wide
+      footer={<button type="button" onClick={onClose} className="sf-btn px-4 py-2 text-sm">Done</button>}>
+      <p className="mb-3 text-xs text-violet-200/75">Each user of this admin works for one business and may only post and connect accounts for it.
+        A user who needs another business asks you in Business Control.</p>
+      <div className="space-y-2">
+        {list.map((b) => {
+          const r = row(b);
+          const changed = r.name !== b.name || r.business_type !== b.type || r.user_limit !== b.user_limit;
+          return (
+            <div key={b.id} className="grid items-center gap-2 rounded-lg border border-violet-400/20 bg-white/5 p-2 sm:grid-cols-[1fr_11rem_6rem_auto]">
+              <input aria-label="Business name" value={r.name} onChange={(e) => setEdits({ ...edits, [b.id]: { ...r, name: e.target.value } })} className="sf-input h-9 w-full" />
+              <select aria-label="Business type" value={r.business_type} onChange={(e) => setEdits({ ...edits, [b.id]: { ...r, business_type: e.target.value } })} className="sf-input h-9 w-full">
+                {BUSINESS_TYPES.map((t) => <option key={t.key} value={t.key}>{t.label}</option>)}
+              </select>
+              <input aria-label="Users allowed" type="number" min={0} value={r.user_limit} onChange={(e) => setEdits({ ...edits, [b.id]: { ...r, user_limit: Number(e.target.value) } })} className="sf-input h-9 w-full" />
+              <div className="flex flex-wrap items-center justify-end gap-1.5 text-xs">
+                <span className="text-violet-200/70">{b.users} user{b.users === 1 ? "" : "s"}</span>
+                {b.status !== "active" && <Badge tone="red">Suspended</Badge>}
+                {changed && <button type="button" className="sf-btn px-2.5 py-1 text-xs" onClick={() => run(() => send(`/super/businesses/${b.id}`, "PATCH", r), `Saved ${r.name}.`)}>Save</button>}
+                <button type="button" className="sf-btn-ghost px-2.5 py-1 text-xs" onClick={() => run(() => send(`/super/businesses/${b.id}`, "PATCH", { status: b.status === "active" ? "suspended" : "active" }),
+                  b.status === "active" ? `${b.name} is suspended. Its users can't post or connect accounts.` : `${b.name} is active again.`)}>
+                  {b.status === "active" ? "Suspend" : "Activate"}</button>
+                <button type="button" aria-label={`Delete ${b.name}`} className="rounded p-1 text-red-300 hover:bg-red-500/15" onClick={() => {
+                  if (window.confirm(`Delete the business ${b.name}? This works only when it has no users.`)) run(() => send(`/super/businesses/${b.id}`, "DELETE"), `Deleted ${b.name}.`);
+                }}><Trash2 className="h-4 w-4" /></button>
+              </div>
+            </div>
+          );
+        })}
+      </div>
+      <div className="mt-3 grid items-center gap-2 rounded-lg border border-dashed border-violet-400/40 p-2 sm:grid-cols-[1fr_11rem_6rem_auto]">
+        <input aria-label="New business name" placeholder="New business name" value={add.name} onChange={(e) => setAdd({ ...add, name: e.target.value })} className="sf-input h-9 w-full" />
+        <select aria-label="New business type" value={add.business_type} onChange={(e) => setAdd({ ...add, business_type: e.target.value })} className="sf-input h-9 w-full">
+          {BUSINESS_TYPES.map((t) => <option key={t.key} value={t.key}>{t.label}</option>)}
+        </select>
+        <input aria-label="New business users allowed" type="number" min={0} value={add.user_limit} onChange={(e) => setAdd({ ...add, user_limit: Number(e.target.value) })} className="sf-input h-9 w-full" />
+        <button type="button" disabled={add.name.trim().length < 2} className="sf-btn flex items-center gap-1 px-3 py-1.5 text-xs"
+          onClick={() => run(() => send(`/super/admins/${admin.id}/businesses`, "POST", add).then(() => setAdd({ ...NEW_ROW, business_type: "other" })), `Added ${add.name}.`)}>
+          <Plus className="h-3.5 w-3.5" /> Add</button>
+      </div>
+      {err && <p role="alert" className="mt-3 rounded-lg bg-red-500/15 px-3 py-2 text-sm text-red-300">{err}</p>}
+    </Modal>
   );
 }

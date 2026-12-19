@@ -67,9 +67,16 @@ def category_options() -> list[dict]:
  
 # ---------------- reading ----------------
 def user_brands(conn, user_id: int) -> list[dict]:
+    """The user's businesses. A user under an admin sees only the businesses the Super Admin allows (business.py)."""
+    import business
+    ok = business.allowed_brand_ids(conn, user_id)
+    if ok is None:
+        return conn.execute(
+            "SELECT id, name, category, keywords, is_default FROM brands WHERE user_id=%s ORDER BY LOWER(name)",
+            (user_id,)).fetchall()
     return conn.execute(
-        "SELECT id, name, category, keywords, is_default FROM brands WHERE user_id=%s ORDER BY LOWER(name)",
-        (user_id,)).fetchall()
+        "SELECT id, name, category, keywords, is_default FROM brands WHERE user_id=%s AND id = ANY(%s) ORDER BY LOWER(name)",
+        (user_id, ok)).fetchall()
  
  
 def _job(conn, job_id: int) -> dict | None:
@@ -191,6 +198,10 @@ def targets(conn, job_id: int) -> dict:
         "c.external_id, c.brand_id, b.name AS brand_name FROM platform_connections c "
         "LEFT JOIN brands b ON b.id = c.brand_id WHERE c.user_id=%s ORDER BY c.platform, c.id",
         (job["owner_id"],)).fetchall()
+    import business
+    if business.allowed_brand_ids(conn, job["owner_id"]) is not None:
+        # under an admin: only accounts linked to an allowed business (never one of another business)
+        accounts = [a for a in accounts if any(b["id"] == a["brand_id"] for b in brands)]
     ids = [i for i in (job["brand_ids"] or []) if any(b["id"] == i for b in brands)]
     if len(brands) <= 1:
         # No businesses (or just one): every connected account, exactly like before this update
@@ -297,16 +308,34 @@ def build_router(pool, require_user, current_user, audit, publish_mode, oauth_re
     # ----- businesses -----
     @r.get("/api/brands")
     def list_brands(user=Depends(require_user)):
+        import business
         with pool.connection() as conn:
+            ok = business.allowed_brand_ids(conn, user["id"])
             rows = conn.execute(
-                "SELECT b.id, b.name, b.category, b.keywords, b.is_default, "
+                "SELECT b.id, b.name, b.category, b.keywords, b.is_default, b.business_id, "
                 "(SELECT COUNT(*) FROM platform_connections c WHERE c.brand_id=b.id) AS accounts "
-                "FROM brands b WHERE b.user_id=%s ORDER BY LOWER(b.name)", (user["id"],)).fetchall()
-        return {"brands": rows, "categories": category_options()}
+                "FROM brands b WHERE b.user_id=%s ORDER BY b.is_default DESC, LOWER(b.name)", (user["id"],)).fetchall()
+            st = business.user_state(conn, user["id"]) if ok is not None else None
+        if ok is not None:
+            rows = [x for x in rows if x["id"] in ok]
+        return {"brands": rows, "categories": category_options(), "managed": ok is not None,
+                "business": None if st is None else {
+                    "admin_name": st["admin_name"], "primary": st["primary"], "active": st["active"],
+                    "restrict_integrate": st["restrict_integrate"], "strikes": st["strikes"], "strike_limit": st["strike_limit"],
+                    "types": [{"key": k, "label": v} for k, v in business.TYPES]}}
  
     @r.post("/api/brands")
     def create_brand(body: BrandIn, user=Depends(require_user)):
         name, cat, kws = clean(body)
+        import business
+        with pool.connection() as conn:
+            st = business.user_state(conn, user["id"])
+        if st.get("managed"):
+            n, auto = business.record(st, "business_create", {"what": name, "detected_label": business.label(cat)},
+                                      "restrict_integrate")
+            raise business.blocked(st, "integration", "Your businesses are set by the Super Admin, so you can't add one here. "
+                                                      "Ask the Super Admin for permission to use another business.",
+                                   detected=cat, strikes=n, restricted=auto)
         with pool.connection() as conn:
             if conn.execute("SELECT 1 FROM brands WHERE user_id=%s AND LOWER(name)=LOWER(%s)", (user["id"], name)).fetchone():
                 raise HTTPException(409, "You already have a business with this name.")
@@ -326,8 +355,15 @@ def build_router(pool, require_user, current_user, audit, publish_mode, oauth_re
     @r.put("/api/brands/{bid}")
     def update_brand(bid: int, body: BrandIn, user=Depends(require_user)):
         name, cat, kws = clean(body)
+        import business
         with pool.connection() as conn:
             own_brand(conn, user["id"], bid)
+            ok = business.allowed_brand_ids(conn, user["id"])
+            if ok is not None:  # name and type come from the Super Admin; the user may only change the keywords
+                if bid not in ok:
+                    raise HTTPException(404, "Business not found.")
+                conn.execute("UPDATE brands SET keywords=%s WHERE id=%s", (kws, bid))
+                return {"ok": True}
             if conn.execute("SELECT 1 FROM brands WHERE user_id=%s AND LOWER(name)=LOWER(%s) AND id<>%s",
                             (user["id"], name, bid)).fetchone():
                 raise HTTPException(409, "You already have a business with this name.")
@@ -339,8 +375,11 @@ def build_router(pool, require_user, current_user, audit, publish_mode, oauth_re
  
     @r.delete("/api/brands/{bid}")
     def delete_brand(bid: int, user=Depends(require_user)):
+        import business
         with pool.connection() as conn:
             own_brand(conn, user["id"], bid)
+            if business.allowed_brand_ids(conn, user["id"]) is not None:
+                raise HTTPException(403, "Your businesses are set by the Super Admin and can't be deleted here.")
             conn.execute("DELETE FROM brands WHERE id=%s", (bid,))  # its accounts stay connected, just not linked
             conn.execute("UPDATE content_jobs SET brand_ids = array_remove(brand_ids, %s::bigint) "
                          "WHERE owner_id=%s AND %s::bigint = ANY(brand_ids)", (bid, user["id"], bid))
@@ -350,11 +389,15 @@ def build_router(pool, require_user, current_user, audit, publish_mode, oauth_re
     # ----- connected accounts (replaces the old /api/connections routes in main.py) -----
     @r.get("/api/connections")
     def my_connections(user=Depends(require_user)):
+        import business
         with pool.connection() as conn:
+            ok = business.allowed_brand_ids(conn, user["id"])
             rows = conn.execute(
                 "SELECT c.id, c.platform, c.account_name, c.mode, c.connected_at, c.brand_id, b.name AS brand_name "
                 "FROM platform_connections c LEFT JOIN brands b ON b.id=c.brand_id "
                 "WHERE c.user_id=%s ORDER BY c.platform, c.account_name", (user["id"],)).fetchall()
+        for x in rows:
+            x["locked"] = ok is not None and x["brand_id"] not in ok
         return {"connections": rows, "mode": publish_mode(), "oauth": oauth_ready(), "meta_mode": meta_mode()}
  
     @r.put("/api/connections/{platform}")
@@ -367,9 +410,12 @@ def build_router(pool, require_user, current_user, audit, publish_mode, oauth_re
         name = body.account_name.strip()
         if not re.fullmatch(r"[\w.@ -]{2,120}", name):
             raise HTTPException(400, "Enter your account or page name (2 to 120 characters: letters, numbers, . _ - @).")
-        with pool.connection() as conn:
-            if body.brand_id:
+        import business
+        if body.brand_id:
+            with pool.connection() as conn:
                 own_brand(conn, user["id"], body.brand_id)
+        body.brand_id = business.guard_integration(user, body.brand_id, platform)
+        with pool.connection() as conn:
             conn.execute(
                 "INSERT INTO platform_connections (user_id, platform, account_name, mode, external_id, brand_id) "
                 "VALUES (%s,%s,%s,'test',%s,%s) ON CONFLICT (user_id, platform, external_id) DO UPDATE SET "
@@ -381,9 +427,16 @@ def build_router(pool, require_user, current_user, audit, publish_mode, oauth_re
  
     @r.put("/api/connections/account/{cid}/brand")
     def assign_account(cid: int, body: AssignIn, user=Depends(require_user)):
+        import business
         with pool.connection() as conn:
             if body.brand_id is not None:
                 own_brand(conn, user["id"], body.brand_id)
+            managed = business.allowed_brand_ids(conn, user["id"]) is not None
+        if managed:
+            if body.brand_id is None:
+                raise HTTPException(400, "Every account must belong to your business.")
+            body.brand_id = business.guard_integration(user, body.brand_id)
+        with pool.connection() as conn:
             n = conn.execute("UPDATE platform_connections SET brand_id=%s WHERE id=%s AND user_id=%s",
                              (body.brand_id, cid, user["id"])).rowcount
         if not n:

@@ -80,6 +80,12 @@ def _publish(pool, job_id):
     if not job["brand_ids"]:
         refresh_auto(pool, job_id)  # old posts from before businesses: decide now
     with pool.connection() as conn:
+        import business
+        stop = business.publish_block(conn, job["owner_id"])
+        if stop:  # Super Admin restriction: nothing is posted, the post stays approved
+            notify(conn, "user", job["owner_id"], "posted", "pending", job_id,
+                   f"POST ID: {code} is approved but was not posted: {stop}.")
+            return
         t = targets(conn, job_id)
         if t["needs_choice"]:
             notify(conn, "user", job["owner_id"], "posted", "pending", job_id,

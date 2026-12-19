@@ -3,7 +3,7 @@
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
-import { Bell, ChevronDown, Crown, KeyRound, LayoutDashboard, LogOut, PanelsTopLeft, UserCog, Users, type LucideIcon } from "lucide-react";
+import { Bell, ChevronDown, Crown, KeyRound, LayoutDashboard, LogOut, PanelsTopLeft, ShieldAlert, UserCog, Users, type LucideIcon } from "lucide-react";
 import { LogoMark } from "@/components/LogoMark";
 import { ThemeToggle } from "@/components/ThemeToggle";
 import { SwitchPortalButton } from "@/components/SwitchPortal";
@@ -19,6 +19,7 @@ const NAV: { label: string; href: string; Icon: LucideIcon; tab?: string }[] = [
   { label: "Users", href: "/super/users", Icon: Users },
   { label: "Admins (Clients)", href: "/super/admins", Icon: UserCog },
   { label: "Permissions", href: "/super/permissions", Icon: KeyRound, tab: "permissions" },
+  { label: "Business Control", href: "/super/business", Icon: ShieldAlert, tab: "business" },
   { label: "Admin Portal (all tabs)", href: "/admin/dashboard", Icon: PanelsTopLeft },
 ];
 
@@ -26,6 +27,7 @@ const NAV: { label: string; href: string; Icon: LucideIcon; tab?: string }[] = [
 function superHref(n: Note) {
   if (n.href.startsWith("/super/") || n.href.startsWith("/admin/")) return n.href;
   if (n.tab === "users") return "/super/users";
+  if (n.tab === "business") return "/super/business";
   if (n.tab === "permissions" || n.tab === "access") return "/super/permissions";
   return "/super/dashboard";
 }

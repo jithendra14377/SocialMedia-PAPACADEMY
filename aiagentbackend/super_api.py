@@ -12,8 +12,15 @@ from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
 
 import accounts
+import business
 from accounts import DEFAULT_TABS, TAB_KEYS, TAB_LABEL, TABS, clean_phone, email_taken, is_super
 from settings_mail import email_welcome
+
+
+class BusinessItem(BaseModel):
+    name: str
+    business_type: str = "other"
+    user_limit: int = 5
 
 
 class AdminIn(BaseModel):
@@ -23,6 +30,7 @@ class AdminIn(BaseModel):
     business_type: str = ""
     company: str = ""                # old name of business_type, still accepted
     phone: str = ""
+    businesses: list[BusinessItem] = []   # each business of this admin: name, type and how many users it may have
 
 
 class AdminEditIn(BaseModel):
@@ -208,9 +216,15 @@ def build_router(pool, current_user, audit, notify, check_password, email_re) ->
                 "s.superadminfullname AS created_by, cardinality(a.userids) AS users, "
                 f"(SELECT COUNT(*) FROM admin_tab_access x WHERE x.admin_id=a.adminid AND {OPEN_TABS}) AS tabs, "
                 "(SELECT COUNT(*) FROM users u WHERE u.adminid=a.adminid AND u.status='active') AS active_users, "
-                "(SELECT MAX(l.created_at) FROM audit_log l WHERE l.admin_id=a.adminid) AS last_action_at "
+                "(SELECT MAX(l.created_at) FROM audit_log l WHERE l.admin_id=a.adminid) AS last_action_at, "
+                "(SELECT COALESCE(json_agg(json_build_object('id', b.id, 'name', b.name, 'type', b.business_type, "
+                " 'user_limit', b.user_limit, 'status', b.status, "
+                " 'users', (SELECT COUNT(*) FROM users x WHERE x.business_id=b.id)) ORDER BY b.id), '[]'::json) "
+                " FROM admin_businesses b WHERE b.admin_id=a.adminid) AS businesses "
                 "FROM admins a LEFT JOIN superadmins s ON s.superadminid=a.superadminid "
                 f"WHERE {' AND '.join(where)} ORDER BY a.created_at DESC", p).fetchall()
+        for x in rows:
+            x["businesses"] = [{**b, "label": business.label(b["type"])} for b in (x["businesses"] or [])]
         return [{**dict(x), "role": "admin", "company": x["business_type"],
                  "created_at": x["created_at"].isoformat(), "last_login_at": _iso(x["last_login_at"]),
                  "last_action_at": _iso(x["last_action_at"])} for x in rows]
@@ -218,13 +232,20 @@ def build_router(pool, current_user, audit, notify, check_password, email_re) ->
     @r.post("/api/super/admins")
     def create_admin(body: AdminIn, user=Depends(require_superadmin)):
         name, email = body.name.strip(), body.email.strip().lower()
-        business = (body.business_type or body.company).strip()[:150]
+        text = (body.business_type or body.company).strip()[:150]
+        items = list(body.businesses)
+        if not items and text:   # an older page sent one business type as text
+            items = [BusinessItem(name=text, business_type=business.guess_type(text), user_limit=5)]
         if not (2 <= len(name) <= 100):
             raise HTTPException(400, "Name must be 2 to 100 characters.")
         if not email_re.match(email) or len(email) > 255:
             raise HTTPException(400, "Enter a valid email address.")
-        if not business:
-            raise HTTPException(400, "Enter the business type, for example Real estate, Restaurant or Education.")
+        if not items:
+            raise HTTPException(400, "Add at least one business: its name, type (for example Real estate) and how many users it may have.")
+        if len(items) > 20:
+            raise HTTPException(400, "Up to 20 businesses per admin.")
+        for it in items:
+            business.clean_business(it)   # clear message before anything is saved
         phone = clean_phone(body.phone, required=True)
         check_password(body.password)
         pw_hash = bcrypt.hashpw(body.password.encode(), bcrypt.gensalt()).decode()
@@ -236,7 +257,8 @@ def build_router(pool, current_user, audit, notify, check_password, email_re) ->
                 row = conn.execute(
                     "INSERT INTO admins (adminfullname, businesstype, adminphonenumber, adminemail, adminpasswordhash, superadminid) "
                     "VALUES (%s,%s,%s,%s,%s,%s) RETURNING adminid",
-                    (name, business, phone, email, pw_hash, user["superadminid"])).fetchone()
+                    (name, text, phone, email, pw_hash, user["superadminid"])).fetchone()
+                business.create_businesses(conn, row["adminid"], items, user["superadminid"])
                 apply_grant(conn, row["adminid"], DEFAULT_TABS, 0, None, "Included with every admin account", user["superadminid"])
                 audit(conn, user["id"], "admin_created", detail={"admin_id": row["adminid"], "email": email})
         except psycopg.errors.UniqueViolation:
@@ -252,9 +274,9 @@ def build_router(pool, current_user, audit, notify, check_password, email_re) ->
             if not (2 <= len(body.name.strip()) <= 100):
                 raise HTTPException(400, "Name must be 2 to 100 characters.")
             sets.append("adminfullname=%s"); p.append(body.name.strip()); changed.append("name")
-        business = body.business_type if body.business_type is not None else body.company
-        if business is not None:
-            sets.append("businesstype=%s"); p.append(business.strip()[:150]); changed.append("business_type")
+        btext = body.business_type if body.business_type is not None else body.company
+        if btext is not None:
+            sets.append("businesstype=%s"); p.append(btext.strip()[:150]); changed.append("business_type")
         if body.phone is not None:
             sets.append("adminphonenumber=%s"); p.append(clean_phone(body.phone)); changed.append("phone")
         if body.is_active is not None:
@@ -344,7 +366,12 @@ def build_router(pool, current_user, audit, notify, check_password, email_re) ->
                 raise HTTPException(404, "User not found.")
             if target:
                 get_admin(conn, target)
-            conn.execute("UPDATE users SET adminid=%s, updated_at=NOW() WHERE userid=%s", (target, uid))
+            # a business belongs to one admin: the moved user goes into the new admin's only business, or none yet
+            only = conn.execute("SELECT MIN(id) AS id, COUNT(*) AS n FROM admin_businesses WHERE admin_id=%s",
+                                (target,)).fetchone() if target else None
+            conn.execute("UPDATE users SET adminid=%s, business_id=%s, updated_at=NOW() WHERE userid=%s",
+                         (target, only["id"] if only and only["n"] == 1 else None, uid))
+            conn.execute("DELETE FROM user_business_grants WHERE user_id=%s", (uid,))
             audit(conn, user["id"], "user_moved", detail={"user_id": uid, "admin_id": target})
             if target:
                 notify(conn, "admin", target, "user_assigned", "users", None, "The super admin added a user to your account.")
