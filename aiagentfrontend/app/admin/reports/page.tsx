@@ -40,7 +40,7 @@ export default function ReportsPage() {
  
   return (
     <div className="space-y-4 pb-4">
-      <PageHeader title="Reports & Analytics" subtitle="Growth, revenue and usage across the whole platform."
+      <PageHeader title="Reports & Analytics" subtitle="Growth, revenue and usage."
         actions={<>
           <select aria-label="Period" className="sf-input w-auto" value={days} onChange={(e) => setDays(Number(e.target.value))}>
             <option value={7}>Last 7 days</option><option value={30}>Last 30 days</option><option value={90}>Last 90 days</option><option value={365}>Last 12 months</option></select>

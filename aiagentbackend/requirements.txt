@@ -7,7 +7,6 @@ psycopg_pool
 python-dotenv
 openai
 pillow
-huggingface_hub
 python-multipart
 pypdf
 httpx

@@ -351,7 +351,7 @@ def build_router(pool, current_user, require_user, audit, notify, notify_admins,
                          "WHERE id=%s", (tid,))
             if t["assigned_admin_id"]:
                 notify(conn, "admin", t["assigned_admin_id"], "ticket", "support", None,
-                       f"{user['name']} replied on ticket {ticket_code(tid)}", user_id=user["id"])
+                       f"{user['name']} replied on ticket {ticket_code(tid)}")
             else:
                 notify_admins(conn, "ticket", "support", None, f"{user['name']} replied on ticket {ticket_code(tid)}", user_id=user["id"])
         return {"ok": True}

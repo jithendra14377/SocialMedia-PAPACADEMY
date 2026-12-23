@@ -12,7 +12,6 @@ from agent import PLATFORMS
 from brands import refresh_auto, targets
 from social_adapters import ADAPTERS, Post, Skip
 from social_oauth import access_token
-from settings_mail import email_post_result
 
 STORAGE_DIR = Path(__file__).resolve().parent / "storage"
 NAMES = {"instagram": "Instagram", "facebook": "Facebook", "youtube": "YouTube",
@@ -51,10 +50,23 @@ def notify_admins(conn, ntype, tab, job_id, text, user_id=None):
         notify(conn, "superadmin", r["superadminid"], ntype, tab, job_id, text)
 
 
+MOVING = ("instagram", "youtube", "tiktok")   # when the user picked a picture AND the video: these get the video, the others the picture
+
+
+def for_platform(platform, images, video):
+    if images and video:
+        return ([], video) if platform in MOVING else (images, None)
+    return images, video
+
+
 def _media(conn, job_id):
+    """The files that go out. The user's own choice (selected_asset_ids) is followed exactly."""
+    sel = set((conn.execute("SELECT selected_asset_ids AS s FROM content_jobs WHERE id=%s", (job_id,)).fetchone() or {}).get("s") or [])
     images, video = [], None
     root = STORAGE_DIR.resolve()
     for a in conn.execute("SELECT id, kind, storage_path FROM assets WHERE job_id=%s ORDER BY id", (job_id,)).fetchall():
+        if sel and a["id"] not in sel:
+            continue
         f = (STORAGE_DIR / a["storage_path"]).resolve()
         if not (f.is_relative_to(root) and f.is_file()):
             continue
@@ -69,11 +81,44 @@ def _label(acct) -> str:
     return f"{NAMES[acct['platform']]} {acct['account_name']}"
 
 
+def _too_many(conn, acct) -> str | None:
+    """The platforms' own daily limits, checked before we send, so a post is not lost inside an error."""
+    if acct["platform"] == "instagram":     # per Instagram account, moving 24 hours
+        cap = int(os.environ.get("INSTAGRAM_DAILY_LIMIT", "50"))
+        n = conn.execute("SELECT COUNT(*) AS n FROM platform_posts WHERE platform='instagram' AND status='posted' "
+                         "AND connection_id=%s AND posted_at > NOW() - INTERVAL '24 hours'", (acct["id"],)).fetchone()["n"]
+        if n >= cap:
+            return f"Instagram allows {cap} posts in 24 hours for one account. Try again tomorrow."
+    if acct["platform"] == "youtube":       # one number for our whole app, starts again at midnight in California
+        cap = int(os.environ.get("YOUTUBE_DAILY_UPLOADS", "100"))
+        n = conn.execute("SELECT COUNT(*) AS n FROM platform_posts WHERE platform='youtube' AND status='posted' AND posted_at >= "
+                         "date_trunc('day', NOW() AT TIME ZONE 'America/Los_Angeles') AT TIME ZONE 'America/Los_Angeles'").fetchone()["n"]
+        if n >= cap:
+            return f"The app reached YouTube's limit of {cap} uploads a day. It starts again in the afternoon (India time)."
+    return None
+
+
+def _save_result(conn, job_id, key, p, acct, status, ext, err):
+    now = datetime.now(timezone.utc)
+    conn.execute(
+        "INSERT INTO platform_posts (job_id, platform, target, connection_id, account_name, brand_name, status, "
+        "external_id, error, posted_at, attempted_at) VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s) "
+        "ON CONFLICT (job_id, platform, target) DO UPDATE SET status=EXCLUDED.status, "
+        "external_id=EXCLUDED.external_id, error=EXCLUDED.error, posted_at=EXCLUDED.posted_at, "
+        "account_name=EXCLUDED.account_name, brand_name=EXCLUDED.brand_name, attempted_at=EXCLUDED.attempted_at",
+        (job_id, p, key, acct["id"] if acct else None, acct["account_name"] if acct else None,
+         acct["brand_name"] if acct else None, status, ext, err,
+         now if status in ("posted", "simulated") else None, now))
+
+
+STOPPED = "The backend stopped while posting here. Look at the account first, then press Post now if the post is not there."
+
+
 def _publish(pool, job_id):
     mode, code = publish_mode(), post_code(job_id)
     with pool.connection() as conn:
         job = conn.execute(
-            "SELECT id, owner_id, status, seo_title, description, hashtags, copy_by_platform, brand_ids "
+            "SELECT id, owner_id, status, seo_title, description, hashtags, copy_by_platform, brand_ids, scheduled_platform "
             "FROM content_jobs WHERE id=%s", (job_id,)).fetchone()
         if not job or job["status"] not in ("approved", "partly_failed"):
             return  # only approved content is ever posted
@@ -93,6 +138,9 @@ def _publish(pool, job_id):
                    "Ask the admin to choose the business.")
             return
         accounts = t["accounts"]  # only the accounts of the chosen business(es)
+        only = job["scheduled_platform"] if job["scheduled_platform"] in PLATFORMS else None
+        if only:   # planned in the calendar for one platform
+            accounts = [a for a in accounts if a["platform"] == only]
         biz = ", ".join(b["name"] for b in t["chosen"])
         rows = conn.execute("SELECT platform, target FROM platform_posts WHERE job_id=%s AND status='posted'",
                             (job_id,)).fetchall()
@@ -104,7 +152,7 @@ def _publish(pool, job_id):
     results = {}  # target -> (platform, account row or None, status, external id, note)
     for p in PLATFORMS:
         mine = [a for a in accounts if a["platform"] == p]
-        if not mine and p not in done_old:
+        if not mine and p not in done_old and (not only or p == only):
             results[f"none:{p}"] = (p, None, "skipped", None, "Not connected")
     for acct in accounts:
         p, key = acct["platform"], f"acc:{acct['id']}"
@@ -115,8 +163,14 @@ def _publish(pool, job_id):
                 adapter = ADAPTERS.get(p)
                 if not adapter:
                     raise RuntimeError(f"Real posting to {NAMES[p]} is not available.")
+                pics, clip = for_platform(p, images, video)
                 post = Post(job=job, account_id=acct["external_id"], token=access_token(pool, acct),
-                            images=images, video=video)
+                            images=pics, video=clip)
+                with pool.connection() as conn:
+                    full = _too_many(conn, acct)
+                    if full:
+                        raise RuntimeError(full)
+                    _save_result(conn, job_id, key, p, acct, "failed", None, STOPPED)   # replaced by the real result below
                 out = adapter(post)  # the post id, or (post id, note) e.g. YouTube slideshow Short
                 ext, note = out if isinstance(out, tuple) else (out, None)
                 results[key] = (p, acct, "posted", ext, note)
@@ -129,6 +183,8 @@ def _publish(pool, job_id):
         except Exception as e:
             print(f"[publisher] job {job_id} {p} {acct['account_name']}: {e!r}")
             results[key] = (p, acct, "failed", None, str(e)[:300])
+        with pool.connection() as conn:   # saved at once: a crash later can never lead to posting twice
+            _save_result(conn, job_id, key, *results[key])
 
     ok = [_label(r[1]) for r in results.values() if r[2] in ("posted", "simulated")]
     ok_n = len(ok) + len(done) + len(done_old)
@@ -158,38 +214,33 @@ def _publish(pool, job_id):
         for extra in other_skips:
             text += f" {extra}"
 
-    now = datetime.now(timezone.utc)
+    tried = bool(ok_n or bad)
     with pool.connection() as conn:
         conn.execute("DELETE FROM platform_posts WHERE job_id=%s AND target LIKE 'none:%%'", (job_id,))
-        for key, (p, acct, status, ext, err) in results.items():
-            conn.execute(
-                "INSERT INTO platform_posts (job_id, platform, target, connection_id, account_name, brand_name, status, "
-                "external_id, error, posted_at) VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s) "
-                "ON CONFLICT (job_id, platform, target) DO UPDATE SET status=EXCLUDED.status, "
-                "external_id=EXCLUDED.external_id, error=EXCLUDED.error, posted_at=EXCLUDED.posted_at, "
-                "account_name=EXCLUDED.account_name, brand_name=EXCLUDED.brand_name",
-                (job_id, p, key, acct["id"] if acct else None, acct["account_name"] if acct else None,
-                 acct["brand_name"] if acct else None, status, ext, err,
-                 now if status in ("posted", "simulated") else None),
-            )
+        for key, r in results.items():
+            if r[1] is None:
+                _save_result(conn, job_id, key, *r)
+        if tried:   # the day of the first try is the day of this post in every report
+            conn.execute("UPDATE content_jobs SET first_publish_at=COALESCE(first_publish_at, NOW()) WHERE id=%s", (job_id,))
         conn.execute("UPDATE content_jobs SET status=%s, updated_at=NOW() WHERE id=%s", (final, job_id))
         conn.execute("INSERT INTO audit_log (action, job_id, detail, admin_id) "
                      "VALUES ('job_posted',%s,%s,(SELECT adminid FROM users WHERE userid=%s))",
                      (job_id, Jsonb({"mode": mode, "business": biz, "ok": ok, "failed": bad, "not_connected": not_conn}),
                       job["owner_id"]))
         notify(conn, "user", job["owner_id"], "posted", "pending", job_id, text)
-        owner = conn.execute("SELECT userfullname, useremail FROM users WHERE userid=%s", (job["owner_id"],)).fetchone()
-    # Email the user: "POST-100123 was posted successfully to all social media platforms" (or what failed)
-    lines = [{"platform": NAMES.get(p, p), "account": acct["account_name"] if acct else "", "status": status,
-              "external_id": ext, "error": err} for (p, acct, status, ext, err) in results.values() if acct]
-    if owner and lines:
-        email_post_result(pool, owner["userfullname"], owner["useremail"], code, job.get("seo_title") or "", lines)
+    # No email here: the user gets one email the next morning with every post of the day (worker.py)
+    return {"ok": ok_n, "bad": len(bad), "errors": [r[4] or "" for r in results.values() if r[2] == "failed"]}
 
 
-def publish_job(pool, job_id):
+def publish_job(pool, job_id) -> dict:
+    """Called by the queue in worker.py. Returns how many accounts worked and failed."""
     try:
-        _publish(pool, job_id)
+        return _publish(pool, job_id) or {"ok": 0, "bad": 0, "errors": []}
     except Exception as e:
         print(f"[publisher] job {job_id} crashed: {e!r}")
         with pool.connection() as conn:
-            conn.execute("UPDATE content_jobs SET status='approved', updated_at=NOW() WHERE id=%s AND status='publishing'", (job_id,))
+            tried = conn.execute("SELECT 1 FROM platform_posts WHERE job_id=%s AND status IN ('posted','simulated','failed')", (job_id,)).fetchone()
+            conn.execute("UPDATE content_jobs SET status=%s, first_publish_at=CASE WHEN %s THEN COALESCE(first_publish_at, NOW()) "
+                         "ELSE first_publish_at END, updated_at=NOW() WHERE id=%s AND status='publishing'",
+                         ("partly_failed" if tried else "approved", bool(tried), job_id))
+    return {"ok": 0, "bad": 0, "errors": []}

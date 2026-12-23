@@ -4,17 +4,20 @@ import { useCallback, useEffect, useState } from "react";
 import { Film, Image as ImageIcon, Search } from "lucide-react";
 import { BrandLogo, type Brand } from "@/components/BrandLogo";
 import { BusinessTargets } from "@/components/BusinessTargets";
+import { chosenAssets } from "@/components/MediaChooser";
 import { api } from "@/lib/api";
 import { timeAgo } from "@/lib/format";
  
 type Row = {
   id: number; post_code: string; title: string; status: string; owner_id: number; owner: string; owner_email: string;
   rejection_reason: string | null; admin_note: string | null; submitted_at: string; thumb: number | null; has_video: boolean;
+  business: string | null; business_label: string; admin_name: string | null; scheduled_at: string | null; scheduled_platform: string | null;
 };
+type Choices = { businesses: { id: number; name: string; type: string }[]; types: { key: string; label: string }[]; platforms: { key: string; label: string }[]; admins: { id: number; name: string }[] };
 type Res = { items: Row[]; counts: { pending: number; approved: number; revoked: number } };
 type Job = {
   id: number; post_code?: string; seo_title: string | null; description: string | null; hashtags: string[];
-  copy_by_platform: Record<string, string>; assets: { id: number; kind: "image" | "video" }[];
+  copy_by_platform: Record<string, string>; assets: { id: number; kind: "image" | "video" }[]; selected_asset_ids: number[];
 };
 type Member = { id: number; name: string; email: string };
  
@@ -34,6 +37,8 @@ export default function ApprovalWorkflows() {
   const [df, setDf] = useState("");
   const [dt, setDt] = useState("");
   const [q, setQ] = useState("");
+  const [biz, setBiz] = useState({ business_type: "", business_id: "", platform: "", admin_id: "" });
+  const [choices, setChoices] = useState<Choices | null>(null);
   const [res, setRes] = useState<Res>({ items: [], counts: { pending: 0, approved: 0, revoked: 0 } });
   const [members, setMembers] = useState<Member[]>([]);
   const [selId, setSelId] = useState<number | null>(null);
@@ -50,12 +55,13 @@ export default function ApprovalWorkflows() {
     if (df) qs.set("date_from", df);
     if (dt) qs.set("date_to", dt);
     if (q.trim()) qs.set("q", q.trim());
+    for (const [k, v] of Object.entries(biz)) if (v) qs.set(k, v);
     api<Res>(`/admin/approvals?${qs.toString()}`).then(setRes).catch((e) => setMsg({ ok: false, text: e.message }));
-  }, [status, uid, df, dt, q]);
+  }, [status, uid, df, dt, q, biz]);
  
   useEffect(() => { const t = setTimeout(load, 250); return () => clearTimeout(t); }, [load]);
   useEffect(() => { const t = setInterval(load, 15000); return () => clearInterval(t); }, [load]);
-  useEffect(() => { api<Member[]>("/team").then(setMembers).catch(() => {}); }, []);
+  useEffect(() => { api<Member[]>("/team").then(setMembers).catch(() => {}); api<Choices>("/admin/exports/filters").then(setChoices).catch(() => {}); }, []);
   useEffect(() => {
     if (!selId) return;
     api<Job>(`/jobs/${selId}`).then(setJob).catch((e) => setMsg({ ok: false, text: e.message }));
@@ -63,7 +69,14 @@ export default function ApprovalWorkflows() {
  
   const row = res.items.find((r) => r.id === selId) ?? null;
   const shown = job && job.id === selId ? job : null;
-  const filtered = uid || df || dt || q;
+  const filtered = uid || df || dt || q || Object.values(biz).some(Boolean);
+  // The admin sees exactly the picture(s) or video the user chose
+  const media = shown ? (chosenAssets(shown.assets, shown.selected_asset_ids ?? []).length ? chosenAssets(shown.assets, shown.selected_asset_ids) : shown.assets) : [];
+  const choose = (k: keyof typeof biz, all: string, list: { id: string | number; name: string }[]) => (
+    <select value={biz[k]} onChange={(e) => setBiz({ ...biz, [k]: e.target.value, ...(k === "business_type" ? { business_id: "" } : {}) })} className={field} aria-label={all}>
+      <option value="">{all}</option>{list.map((x) => <option key={x.id} value={x.id}>{x.name}</option>)}
+    </select>
+  );
  
   function pick(id: number) { setSelId(id); setDecision(null); setNote(""); setMsg(null); }
  
@@ -71,11 +84,13 @@ export default function ApprovalWorkflows() {
     if (!selId || !decision) return;
     setBusy(true); setMsg(null);
     try {
-      const out = await api<{ post_code: string }>(`/jobs/${selId}/${decision === "approve" ? "approve" : "reject"}`,
+      const out = await api<{ post_code: string; scheduled_at?: string | null }>(`/jobs/${selId}/${decision === "approve" ? "approve" : "reject"}`,
         { method: "POST", body: JSON.stringify({ message: note.trim(), reason: note.trim() }) });
       setMsg({
         ok: true,
-        text: decision === "approve"
+        text: decision === "approve" && out.scheduled_at
+          ? `${out.post_code} approved. It is posted on ${new Date(out.scheduled_at).toLocaleString("en-GB", { dateStyle: "medium", timeStyle: "short" })}.`
+          : decision === "approve"
           ? `${out.post_code} approved. The agent is now posting it to the accounts of the chosen business.${note.trim() ? " Your message was sent to the user." : ""}`
           : `${out.post_code} revoked. The user can see your reason in Pending Actions.`,
       });
@@ -108,6 +123,10 @@ export default function ApprovalWorkflows() {
           <option value="">All users</option>
           {members.map((m) => <option key={m.id} value={m.id}>{m.name}</option>)}
         </select>
+        {!!choices?.admins.length && choose("admin_id", "All admins", choices.admins)}
+        {choose("business_type", "All business types", (choices?.types ?? []).map((t) => ({ id: t.key, name: t.label })))}
+        {choose("business_id", "All businesses", (choices?.businesses ?? []).filter((b) => !biz.business_type || b.type === biz.business_type))}
+        {choose("platform", "All platforms", (choices?.platforms ?? []).map((p) => ({ id: p.key, name: p.label })))}
         <label className="flex items-center gap-1.5 text-xs text-violet-200/80">From
           <input type="date" value={df} onChange={(e) => setDf(e.target.value)} className={field} />
         </label>
@@ -119,7 +138,7 @@ export default function ApprovalWorkflows() {
           <input value={q} onChange={(e) => setQ(e.target.value)} placeholder="Search title or idea…" className={`${field} w-full pl-9`} />
         </div>
         {filtered && (
-          <button type="button" onClick={() => { setUid(""); setDf(""); setDt(""); setQ(""); }}
+          <button type="button" onClick={() => { setUid(""); setDf(""); setDt(""); setQ(""); setBiz({ business_type: "", business_id: "", platform: "", admin_id: "" }); }}
             className="rounded-lg border border-violet-400/40 px-3 py-2 text-sm hover:bg-white/10">Clear filters</button>
         )}
       </div>
@@ -141,7 +160,7 @@ export default function ApprovalWorkflows() {
                   <span className="block text-[11px] font-semibold text-cyan-300">{r.post_code}</span>
                   <span className="line-clamp-2 block text-sm font-semibold leading-tight">{r.title}</span>
                   <span className="mt-0.5 flex items-center gap-2 text-[11px] text-violet-200/60">
-                    <span>{r.owner}</span><span>{timeAgo(r.submitted_at)}</span>{r.has_video && <Film className="h-3 w-3" />}
+                    <span>{r.owner}{r.business ? ` · ${r.business}` : ""}</span><span>{timeAgo(r.submitted_at)}</span>{r.has_video && <Film className="h-3 w-3" />}
                   </span>
                 </span>
                 <span className={`shrink-0 rounded-full px-2 py-0.5 text-[10px] ${cls}`}>{l}</span>
@@ -159,9 +178,11 @@ export default function ApprovalWorkflows() {
                 <div className="text-sm font-semibold text-cyan-300">Posting ID: {row.post_code}</div>
                 <h2 className="text-xl font-bold">{shown.seo_title ?? row.title}</h2>
                 <p className="text-xs text-violet-200/70">From {row.owner} ({row.owner_email}) · sent {timeAgo(row.submitted_at)}</p>
+                {row.business && <p className="mt-1 text-sm">Business: <b>{row.business}</b>{row.business_label ? `, ${row.business_label}` : ""}{row.admin_name ? ` · Admin: ${row.admin_name}` : ""}</p>}
+                {row.scheduled_at && <p className="mt-1 text-sm text-cyan-300">Planned for {new Date(row.scheduled_at).toLocaleString("en-GB", { dateStyle: "medium", timeStyle: "short" })}{row.scheduled_platform && row.scheduled_platform !== "all" ? ` on ${NAMES[row.scheduled_platform] ?? row.scheduled_platform}` : ""}</p>}
               </div>
-              {shown.assets.filter((a) => a.kind === "video").map((a) => {
-                const firstImage = shown.assets.find((x) => x.kind === "image");
+              {media.filter((a) => a.kind === "video").map((a) => {
+                const firstImage = media.find((x) => x.kind === "image");
                 return (
                   <video key={a.id} controls preload="metadata" playsInline
                     poster={firstImage ? `/api/assets/${firstImage.id}/file` : undefined}
@@ -169,7 +190,7 @@ export default function ApprovalWorkflows() {
                 );
               })}
               <div className="grid grid-cols-2 gap-2 md:grid-cols-3">
-                {shown.assets.filter((a) => a.kind === "image").map((a) => (
+                {media.filter((a) => a.kind === "image").map((a) => (
                   <img key={a.id} src={`/api/assets/${a.id}/file`} alt="" className="w-full rounded-xl" onError={(e) => { e.currentTarget.style.display = "none"; }} />
                 ))}
               </div>

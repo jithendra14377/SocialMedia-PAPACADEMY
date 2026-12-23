@@ -31,9 +31,9 @@ def _cell(ref: str, v, style: int = 0) -> str:
     if isinstance(v, (int, float)) and not isinstance(v, bool):
         return f'<c r="{ref}"{st}><v>{v}</v></c>'
     if isinstance(v, datetime):
-        v = v.strftime("%Y-%m-%d %H:%M")
+        v = v.strftime("%d-%m-%Y %H:%M:%S")
     elif isinstance(v, date):
-        v = v.isoformat()
+        v = v.strftime("%d-%m-%Y")
     elif isinstance(v, (list, tuple)):
         v = ", ".join(str(x) for x in v)
     text = escape(_BAD.sub("", str(v)))[:32000]
@@ -41,7 +41,7 @@ def _cell(ref: str, v, style: int = 0) -> str:
 
 
 def _sheet(header: list, rows: list) -> str:
-    widths = [max(10, min(60, len(str(h)) + 2)) for h in header]
+    widths = [max(10, min(60, len(str(h)) + 6)) for h in header]      # room for the filter button
     for r in rows[:300]:
         for i, v in enumerate(r[:len(widths)]):
             widths[i] = max(widths[i], min(60, len(str(v if v is not None else "")) + 2))

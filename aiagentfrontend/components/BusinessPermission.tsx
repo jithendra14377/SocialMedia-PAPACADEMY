@@ -1,14 +1,9 @@
 "use client";
-// The "Ask permission from the Super Admin" popup. It opens by itself whenever the backend blocks an action for a
-// business the user is not allowed to use (another business type in Integrations, or a post for another business).
-// The user can send a request; the Super Admin approves or rejects it in Business Control.
 import { useEffect, useState } from "react";
 import { createPortal } from "react-dom";
 import { Building2, CircleCheck, ShieldAlert, X } from "lucide-react";
 import { api, BUSINESS_EVENT, type BusinessBlock } from "@/lib/api";
-
 const PLATFORM: Record<string, string> = { instagram: "Instagram", facebook: "Facebook", youtube: "YouTube", linkedin: "LinkedIn", x: "X (Twitter)", tiktok: "TikTok" };
-
 export function BusinessPermission() {
   const [d, setD] = useState<BusinessBlock | null>(null);
   const [type, setType] = useState("other");
@@ -17,7 +12,6 @@ export function BusinessPermission() {
   const [busy, setBusy] = useState(false);
   const [sent, setSent] = useState("");
   const [err, setErr] = useState("");
-
   useEffect(() => {
     const open = (e: Event) => {
       const x = (e as CustomEvent<BusinessBlock>).detail;
@@ -32,11 +26,12 @@ export function BusinessPermission() {
     document.addEventListener("keydown", key);
     return () => document.removeEventListener("keydown", key);
   }, [d]);
-
   if (!d) return null;
   const kind = d.request_kind === "unrestrict" ? "unrestrict" : d.request_kind === "content" ? "content" : "integration";
   const left = Math.max(0, d.strike_limit - d.strikes);
-
+  const content = d.request_kind === "content" || !!d.frozen;      // wrong content, not a wrong account
+  const heading = d.frozen ? "Your Content tab is temporarily frozen" : content && !d.restricted ? `Warning ${d.strikes} of ${d.strike_limit - 1}` :
+    d.restricted && kind !== "unrestrict" ? "Your account was restricted" : "Ask permission from the Super Admin";
   async function send() {
     if (!d) return;
     setBusy(true); setErr("");
@@ -50,19 +45,17 @@ export function BusinessPermission() {
     } catch (e) { setErr((e as Error).message); }
     finally { setBusy(false); }
   }
-
   return createPortal(
     <div className="sf-bg fixed inset-0 z-[120] grid place-items-center p-4" style={{ background: "rgba(0,0,0,0.75)" }} onMouseDown={(e) => { if (e.target === e.currentTarget) setD(null); }}>
       <div role="dialog" aria-modal="true" aria-labelledby="biz-perm-title" className="sf-panel w-full max-w-lg p-6 text-white">
         <div className="mb-3 flex items-start gap-3">
           <span className="grid h-11 w-11 shrink-0 place-items-center rounded-xl bg-amber-500/20"><ShieldAlert className="h-6 w-6 text-amber-300" /></span>
           <div className="min-w-0 flex-1">
-            <h2 id="biz-perm-title" className="text-lg font-bold">{d.restricted && kind !== "unrestrict" ? "Your account was restricted" : "Ask permission from the Super Admin"}</h2>
+            <h2 id="biz-perm-title" className="text-lg font-bold">{heading}</h2>
             <p className="text-sm text-violet-200/85">{d.message}</p>
           </div>
           <button type="button" aria-label="Close" onClick={() => setD(null)} className="rounded p-1 hover:bg-white/10"><X className="h-4 w-4" /></button>
         </div>
-
         <div className="grid gap-2 rounded-xl border border-violet-400/25 bg-white/5 p-3 text-sm sm:grid-cols-2">
           <div>
             <div className="text-[11px] uppercase tracking-wide text-violet-200/60">Your business</div>
@@ -77,15 +70,17 @@ export function BusinessPermission() {
             </div>
           )}
         </div>
-
         {d.kind !== "no_business" && d.kind !== "suspended" && (
           <p className={`mt-3 rounded-lg px-3 py-2 text-xs ${d.restricted ? "bg-red-500/15 text-red-300" : "bg-amber-400/10 text-amber-200"}`}>
-            {d.restricted
+            {content
+              ? d.frozen
+                ? "The Content tab opens again when the Super Admin gives permission."
+                : `Make posts only for your own business. ${left === 1 ? "After the next wrong request" : `After ${left} more wrong requests`} the Content tab is frozen until the Super Admin gives permission.`
+              : d.restricted
               ? `After ${d.strike_limit} attempts this part of your account is switched off until the Super Admin reviews it.`
               : `Attempt ${d.strikes} of ${d.strike_limit}. ${left === 0 ? "" : `After ${left} more, this part of your account is switched off until the Super Admin reviews it.`}`}
           </p>
         )}
-
         {sent ? (
           <p className="mt-4 flex items-start gap-2 rounded-xl border border-emerald-400/30 bg-emerald-400/10 px-3 py-2 text-sm text-emerald-300">
             <CircleCheck className="mt-0.5 h-4 w-4 shrink-0" /> {sent}
@@ -112,7 +107,6 @@ export function BusinessPermission() {
           </div>
         )}
         {err && <p role="alert" className="mt-3 rounded-lg bg-red-500/15 px-3 py-2 text-sm text-red-300">{err}</p>}
-
         <div className="mt-5 flex justify-end gap-2">
           <button type="button" onClick={() => setD(null)} className="rounded-xl border border-violet-400/40 px-4 py-2 text-sm hover:bg-white/10">{sent || !d.can_request ? "OK" : "Cancel"}</button>
           {!sent && d.can_request && (

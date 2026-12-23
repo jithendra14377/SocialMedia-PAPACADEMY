@@ -20,6 +20,7 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 
 import httpx
+import business
 from fastapi import APIRouter, Depends, HTTPException
 from openai import OpenAI
 from psycopg.types.json import Jsonb
@@ -482,6 +483,7 @@ def build_router(pool, require_user, audit) -> APIRouter:
 
     @r.post("/api/viral/{job_id}/start")
     def viral_start(job_id: int, refresh: bool = False, user=Depends(require_user)):
+        business.guard_simple(user, "generate")     # a frozen Content tab freezes this too
         job = own_job(job_id, user)
         if job["status"] == "generating" or not job["seo_title"]:
             raise HTTPException(409, "Wait until the content is generated, then open Viral Content.")
@@ -503,6 +505,7 @@ def build_router(pool, require_user, audit) -> APIRouter:
 
     @r.post("/api/viral/{job_id}/apply")
     def viral_apply(job_id: int, body: ApplyIn, user=Depends(require_user)):
+        business.guard_simple(user, "generate")
         job = own_job(job_id, user)
         if job["status"] not in EDITABLE:
             raise HTTPException(409, "This content can no longer be changed (it is approved or posted).")

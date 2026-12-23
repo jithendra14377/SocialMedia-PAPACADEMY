@@ -3,7 +3,7 @@
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
-import { Bell, ChevronDown, Crown, KeyRound, LayoutDashboard, LogOut, PanelsTopLeft, ShieldAlert, UserCog, Users, type LucideIcon } from "lucide-react";
+import { Bell, ChevronDown, Crown, FileSpreadsheet, Gauge, KeyRound, LayoutDashboard, LogOut, PanelsTopLeft, ShieldAlert, UserCog, Users, type LucideIcon } from "lucide-react";
 import { LogoMark } from "@/components/LogoMark";
 import { ThemeToggle } from "@/components/ThemeToggle";
 import { SwitchPortalButton } from "@/components/SwitchPortal";
@@ -20,6 +20,8 @@ const NAV: { label: string; href: string; Icon: LucideIcon; tab?: string }[] = [
   { label: "Admins (Clients)", href: "/super/admins", Icon: UserCog },
   { label: "Permissions", href: "/super/permissions", Icon: KeyRound, tab: "permissions" },
   { label: "Business Control", href: "/super/business", Icon: ShieldAlert, tab: "business" },
+  { label: "Daily Reports", href: "/super/reports", Icon: FileSpreadsheet },
+  { label: "Limits and Credits", href: "/super/limits", Icon: Gauge },
   { label: "Admin Portal (all tabs)", href: "/admin/dashboard", Icon: PanelsTopLeft },
 ];
 

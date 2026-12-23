@@ -3,7 +3,7 @@ import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
-  Bell, ChartNoAxesCombined, ChevronDown, CircleHelp, ClipboardCheck, Cpu, Crown, Database, FileText, Gauge,
+  Bell, ChartNoAxesCombined, ChevronDown, CircleHelp, ClipboardCheck, Cpu, Crown, Database, FileSpreadsheet, FileText, Gauge,
   Home, Lock, LogOut, Megaphone, MessageCircle, Network, Search, Settings, Share2, ShieldCheck, Users, type LucideIcon,
 } from "lucide-react";
 import { LogoMark } from "@/components/LogoMark";
@@ -18,8 +18,10 @@ type Note = { id: number; kind: string; tab: string; text: string; at: string; r
 type NoteRes = { items: Note[]; unread: number; by_tab: Record<string, number> };
 
 // key = the tab name the Super Admin turns on or off (see access.py); tab = the notification group for the red dot.
-const NAV: { label: string; href: string; Icon: LucideIcon; key: string; tab?: string }[] = [
+// adminOnly = not shown to the Super Admin, who has Daily Reports in the Super Admin portal.
+const NAV: { label: string; href: string; Icon: LucideIcon; key: string; tab?: string; adminOnly?: boolean }[] = [
   { label: "Admin Dashboard", href: "/admin/dashboard", Icon: Home, key: "dashboard" },
+  { label: "Daily Reports", href: "/admin/daily-reports", Icon: FileSpreadsheet, key: "", adminOnly: true },
   { label: "Approval Workflows", href: "/admin/approvals", Icon: ClipboardCheck, key: "approvals", tab: "approvals" },
   { label: "User Management", href: "/admin/users", Icon: Users, key: "users", tab: "users" },
   { label: "Plans & Subscriptions", href: "/admin/plans", Icon: Database, key: "plans", tab: "billing" },
@@ -237,7 +239,7 @@ export default function AdminLayout({ children }: { children: React.ReactNode })
       <div className="flex min-h-0 flex-1 gap-3 px-3 pb-3">
         <aside className="sf-panel flex w-[250px] shrink-0 flex-col p-3">
           <nav className="flex flex-1 flex-col gap-1 overflow-y-auto">
-            {NAV.map(({ label, href, Icon, key, tab }) => (
+            {NAV.filter((n) => !n.adminOnly || !isSuper).map(({ label, href, Icon, key, tab }) => (
               <Link key={href} href={href}
                 className={`relative flex items-center gap-3 rounded-xl px-3 py-2.5 text-sm transition ${
                   active(href) ? "sf-nav-active text-white" : "text-violet-100/85 hover:bg-white/5 hover:text-white"

@@ -5,26 +5,27 @@
 # EDITABLE_STATUSES = ("draft", "rejected", "pending_approval")
 
 
-import asyncio, contextvars, os, re, shutil, time, uuid
+import asyncio, contextvars, json, os, re, shutil, time
 from collections import defaultdict
 from contextlib import asynccontextmanager
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 import mimetypes
 import bcrypt, jwt, psycopg
 
 from dotenv import load_dotenv
-from fastapi import BackgroundTasks, Depends, FastAPI, File, Form, HTTPException, Request, Response, UploadFile, WebSocket, WebSocketDisconnect
+from fastapi import Depends, FastAPI, File, Form, HTTPException, Request, Response, UploadFile
 from fastapi.responses import FileResponse
 from fastapi.middleware.cors import CORSMiddleware
 from psycopg.rows import dict_row
 from psycopg.types.json import Jsonb
 from psycopg_pool import ConnectionPool
 from pydantic import BaseModel
-from agent import PLATFORMS, brains, model_options, provider_name, run_agent
+from agent import IMAGE_MIME, PLATFORMS, USE_ATTACHED, brains, model_options, provider_name
+import media
 from media import IMAGE_BY_ID, VIDEO_BY_ID, media_model_options
 from content_types import CONTENT_TYPES
-from publisher import notify, notify_admins, post_code, publish_job, publish_mode
+from publisher import notify, notify_admins, post_code, publish_mode
 from accounts import admin_id_of, internal_id, is_super, load_account, split_actor
 from social_oauth import build_router, oauth_ready
 import brands
@@ -36,6 +37,12 @@ import auth_extra
 import super_api
 import viral
 import business
+import topics
+import daily
+import planner
+import reports
+import soundbank
+import worker
 from fastapi.responses import JSONResponse
 from settings_mail import email_password_changed, email_welcome, get_system
 
@@ -70,8 +77,9 @@ async def lifespan(app: FastAPI):
                   + "\n[database] Stop the backend and run:  python setup_db.py\n" + "=" * 70 + "\n")
     except Exception as e:  # never stop the backend because of this check
         print(f"[database] could not check tables: {e}")
-    business.start_daily_email()   # the Super Admin's daily Excel report by email (REPORT_EMAIL_HOUR, default 9 PM)
+    worker.start(pool, DATABASE_URL)   # the queues, the calendar and the morning emails (worker.py)
     yield
+    worker.stop()
     pool.close()
 
 app = FastAPI(title="PAPACADEMY Social Media API", lifespan=lifespan)
@@ -166,8 +174,6 @@ async def platform_guard(request: Request, call_next):
 
 
 DUMMY_HASH = bcrypt.hashpw(b"dummy-password", bcrypt.gensalt()).decode()
-WORKFLOWS: dict[str, dict] = {}   # moves to the database in a later step
-RUNS: dict[str, dict] = {}
 FAILS: dict[str, list] = defaultdict(list)
 
 
@@ -479,50 +485,25 @@ def change_password(body: PasswordIn, user=Depends(current_user)):
 
 
 # ---------------- Dashboard and workflows ----------------
-@app.get("/api/dashboard/summary")
-def summary(user=Depends(current_user)):
-    return {"agents": 5, "runs_today": 128, "success_rate": 98.4, "tokens_used": 412_500}
-
-
 @app.get("/api/workflows/{wid}")
 def get_workflow(wid: str, user=Depends(current_user)):
-    return WORKFLOWS.get(f"{user['id']}:{wid}", {"nodes": [], "edges": []})
+    with pool.connection() as conn:
+        row = conn.execute("SELECT data FROM saved_workflows WHERE owner=%s AND wid=%s", (user["id"], wid[:60])).fetchone()
+    return {"nodes": [], "edges": [], **((row or {}).get("data") or {})}
 
 
 @app.put("/api/workflows/{wid}")
 def save_workflow(wid: str, body: dict, user=Depends(current_user)):
-    WORKFLOWS[f"{user['id']}:{wid}"] = {"nodes": body.get("nodes", []), "edges": body.get("edges", [])}
+    nodes, edges = body.get("nodes") or [], body.get("edges") or []
+    if not isinstance(nodes, list) or not isinstance(edges, list) or len(nodes) > 60 or len(edges) > 200:
+        raise HTTPException(400, "This workflow is too large to save.")
+    data = {"nodes": nodes, "edges": edges, "name": str(body.get("name") or "")[:80]}
+    if len(str(data)) > 200_000:
+        raise HTTPException(400, "This workflow is too large to save.")
+    with pool.connection() as conn:
+        conn.execute("INSERT INTO saved_workflows (owner, wid, data) VALUES (%s,%s,%s) "
+                     "ON CONFLICT (owner, wid) DO UPDATE SET data=EXCLUDED.data, updated_at=NOW()", (user["id"], wid[:60], Jsonb(data)))
     return {"saved": True}
-
-
-@app.post("/api/workflows/{wid}/run")
-def run_workflow(wid: str, user=Depends(current_user)):
-    run_id = uuid.uuid4().hex
-    RUNS[run_id] = {"workflow": wid, "owner": user["id"], "status": "running"}
-    return {"run_id": run_id}
-
-
-ORDER = ["ig", "fb", "yt", "li", "x", "hub", "content", "image", "video", "publisher"]
-
-
-@app.websocket("/ws/runs/{run_id}")
-async def run_events(ws: WebSocket, run_id: str):
-    user = await asyncio.to_thread(read_token, ws.cookies.get(COOKIE, ""))
-    run = RUNS.get(run_id)
-    if not user or not run or run["owner"] != user["id"]:
-        await ws.close(code=4401)
-        return
-    await ws.accept()
-    try:
-        for node in ORDER:
-            await ws.send_json({"node": node, "status": "running"})
-            await asyncio.sleep(0.6)  # <- real LLM / platform API call goes here
-            await ws.send_json({"node": node, "status": "done"})
-        run["status"] = "completed"
-        await ws.send_json({"type": "finished"})
-        await ws.close()
-    except WebSocketDisconnect:
-        pass
 
 
 # ---------------- Integrations, activity, health ----------------
@@ -547,12 +528,10 @@ def server_integrations():
                       "key_label": f"{name} API Key"})
     items.append({"key": "cloudflare", "name": "Cloudflare Workers AI", "category": "ai",
                   "status": "connected" if _set("CF_ACCOUNT_ID", "CF_API_TOKEN") else "not_connected",
-                  "description": "Image generation · FLUX.1 schnell", "env": ["CF_ACCOUNT_ID", "CF_API_TOKEN"],
+                  "description": "Free images every day · FLUX", "env": ["CF_ACCOUNT_ID", "CF_API_TOKEN"],
                   "key_label": "Cloudflare API Token"})
-    items.append({"key": "magichour", "name": "Magic Hour", "category": "ai",
-                  "status": "connected" if _set("MAGIC_HOUR_API_KEY") else "not_connected",
-                  "description": "AI video generation", "env": ["MAGIC_HOUR_API_KEY", "VIDEO_MAX_SECONDS"],
-                  "key_label": "Magic Hour API Key"})
+    items.append({"key": "agnes", "name": "Agnes AI", "category": "ai", "status": "connected" if _set("AGNES_API_KEY") else "not_connected",
+                  "description": "Free real videos, and backup pictures", "env": ["AGNES_API_KEY"], "key_label": "Agnes AI API key"})
     items.append({"key": "postgres", "name": "PostgreSQL", "category": "storage", "status": "connected",
                   "description": "Database · users, content and history", "env": ["DATABASE_URL"]})
     items.append({"key": "files", "name": "Server file storage", "category": "storage", "status": "connected",
@@ -565,7 +544,7 @@ def server_integrations():
                             ("youtube", "YouTube", "Video uploads to your channel (videos only)"),
                             ("linkedin", "LinkedIn", "Posts on your personal profile"),
                             ("x", "X (Twitter)", "Posts with images or video")]:
-        items.append({"key": key, "name": name, "category": "social", "status": "not_connected",
+        items.append({"key": key, "name": name, "category": "social", "status": "connected" if key in oauth_ready() else "not_connected",
                       "description": desc, "env": []})
     for key, name, desc in [("tiktok", "TikTok", "Not available in India"),
                             ("pinterest", "Pinterest", "Pins, boards, analytics"),
@@ -601,21 +580,21 @@ def health():
 def agents_status(user=Depends(current_user)):
     """Which parts of the agent are ready. Never returns keys, only yes/no and a short note."""
     models = model_options()
-    cf_ok = bool(os.environ.get("CF_ACCOUNT_ID") and os.environ.get("CF_API_TOKEN"))
-    magic_ok = bool(os.environ.get("MAGIC_HOUR_API_KEY"))
-    ffmpeg_ok = bool(os.environ.get("FFMPEG_PATH") or shutil.which("ffmpeg"))
-    if magic_ok:
-        video = {"ready": True, "detail": "Magic Hour AI video"}
-    elif ffmpeg_ok:
-        video = {"ready": True, "detail": "Storyboard video (ffmpeg)"}
-    else:
-        video = {"ready": False, "detail": "No video tool found (ffmpeg or Magic Hour key)"}
+    images, videos = media.image_chain(), media.video_chain()
+    if videos and not media.ffmpeg_path():
+        videos = []
+    live = publish_mode() == "live"
+    with pool.connection() as conn:
+        have = {r["platform"]: r["n"] for r in conn.execute(
+            "SELECT platform, COUNT(*) AS n FROM platform_connections WHERE user_id=%s GROUP BY platform", (user["id"],)).fetchall()}
+    n = sum(have.values())
     return {
         "content": {"ready": bool(models), "detail": f"{len(models)} AI model{'s' if len(models) != 1 else ''} ready" if models else "No AI model key in .env"},
-        "image": {"ready": cf_ok, "detail": "FLUX.1 schnell ready" if cf_ok else "Cloudflare keys missing in .env"},
-        "video": video,
-        "publisher": {"ready": False, "detail": "Switched off until accounts are connected"},
-        "platforms": {p: False for p in PLATFORMS},
+        "image": {"ready": bool(images), "detail": f"{images[0]['label']} ready" if images else "No image key in .env"},
+        "video": {"ready": bool(videos), "detail": f"{videos[0]['label']} ready" if videos else "No video key in .env (AGNES_API_KEY)"},
+        "publisher": {"ready": n > 0, "detail": (f"{n} account{'s' if n != 1 else ''} connected" + ("" if live else " · test mode"))
+                      if n else "Connect an account on Integrations"},
+        "platforms": {p: p in have for p in PLATFORMS},
     }
 
 
@@ -624,7 +603,8 @@ def get_job_or_404(job_id: int, user: dict):
     with pool.connection() as conn:
         job = conn.execute(
             "SELECT id, owner_id, status, instruction, seo_title, description, hashtags, "
-            "copy_by_platform, keywords, created_at,rejection_reason,'POST-' || (100000 + id) AS post_code, "
+            "copy_by_platform, keywords, created_at, rejection_reason, admin_note, scheduled_at, scheduled_platform, selected_asset_ids, "
+            "media_options, gen_state, pub_state, pub_after, first_publish_at, post_format, 'POST-' || (100000 + id) AS post_code, "
             "(SELECT adminid FROM users WHERE userid = owner_id) AS owner_admin FROM content_jobs WHERE id = %s",
             (job_id,),
         ).fetchone()
@@ -638,7 +618,8 @@ def get_job_or_404(job_id: int, user: dict):
 
 @app.get("/api/content-types")
 def list_content_types(user=Depends(current_user)):
-    return [{"key": k, "label": v["label"], "hint": v["hint"]} for k, v in CONTENT_TYPES.items()]
+    mine = business.example_types(user)      # the example text fits the user's own business
+    return [{"key": k, "label": v["label"], "hint": topics.hint_for(mine, k, v["hint"])} for k, v in CONTENT_TYPES.items()]
 
 
 @app.get("/api/models")
@@ -687,18 +668,46 @@ MAX_FILE_BYTES = 8 * 1024 * 1024
 MAX_TOTAL_BYTES = 9 * 1024 * 1024
 
 
+class PlanIn(BaseModel):
+    prompt: str = ""
+    post_format: str = ""
+
+
+@app.post("/api/media-plan")
+def media_plan(body: PlanIn, user=Depends(current_user)):
+    """What the agent understood from the words, shown on the Content page BEFORE anything is made."""
+    p = media.plan_media(body.prompt[:4000], body.post_format)
+    return {**p, "video_ready": bool(media.video_chain()) and bool(media.ffmpeg_path()), "image_ready": bool(media.image_chain()),
+            "max_images": media.MAX_IMAGES, "max_seconds": media.MAX_VIDEO_SECONDS, "min_seconds": media.MIN_VIDEO_SECONDS}
+
+
+def _options(raw: str) -> dict | None:
+    """The numbers the user saw and confirmed on the Content page."""
+    if not raw.strip():
+        return None
+    try:
+        o = json.loads(raw)
+        track = str(o.get("track") or "")        # the music picked on the Content page: "" = the agent chooses
+        return {"images": max(0, min(media.MAX_IMAGES, int(o.get("images") or 0))), "video": bool(o.get("video")),
+                "seconds": int(o.get("seconds") or 0), "aspect": str(o.get("aspect") or ""), "sound": bool(o.get("sound", True)),
+                "edited": bool(o.get("edited")), "track": track if track == "none" or track in soundbank.tracks() else ""}
+    except (ValueError, TypeError, AttributeError):
+        raise HTTPException(400, "The image and video choice could not be read. Reload the page.")
+
+
 @app.post("/api/jobs")
 async def create_job(
-    background: BackgroundTasks,
     instruction: str = Form(...),
     content_type: str = Form("auto"),
-        model: str = Form("auto"),
+    model: str = Form("auto"),
     prompt: str = Form(""),
     post_format: str = Form(""),
     image_model: str = Form("auto"),
     video_model: str = Form("auto"),
     brand_id: str = Form("auto"),
     template_id: str = Form(""),
+    options: str = Form(""),
+    schedule_at: str = Form(""),
     files: list[UploadFile] | None = File(default=None),
     user=Depends(require_user),
 ):
@@ -731,10 +740,28 @@ async def create_job(
             raise HTTPException(400, "Attachments are too large (9 MB in total).")
         uploads.append((ext, data))
 
+    # What will be made: the numbers confirmed on screen, else the user's words (media.py)
+    opts, words = _options(options), prompt or instruction
+    plan = media.plan_media(words, post_format, opts)
+    attached = sum(1 for ext, _ in uploads if ext in IMAGE_MIME)
+    need_images = plan["images"]
+    if attached and USE_ATTACHED.search(words):      # "use these photos": the user's own pictures cost no credit
+        if opts and opts["edited"]:
+            need_images = max(0, plan["images"] - attached)
+        else:
+            plan["images"], need_images = min(media.MAX_IMAGES, attached), 0
+    if need_images and not media.image_chain(image_model):
+        raise HTTPException(409, "No image service is ready yet. Please tell your admin.")
+    if plan["video"] and not (media.video_chain(video_model) and media.ffmpeg_path()):
+        raise HTTPException(409, "Real AI videos are not switched on yet (the owner must add a video key). Choose images only, or ask your admin.")
+    planned = _when(schedule_at) if schedule_at.strip() else None
+
     # Plans & Subscriptions / Usage & Quotas: stop here when this month's plan limit is used up
-    limits.check_can_create(pool, user, new_upload_bytes=total, with_video_hint=post_format in ("video", "reel"))
+    limits.check_can_create(pool, user, new_upload_bytes=total, with_video_hint=plan["video"])
     # The user's business (set by the Super Admin): a post for another business is blocked and shows the permission popup
-    await asyncio.to_thread(business.guard_generation, user, f"{instruction}\n{prompt}", content_type, "create")
+    # Only the user's own words are judged, not the lines the screen adds (tone, business name, address)
+    asked = prompt if prompt and instruction.startswith(prompt) else f"{instruction}\n{prompt}"
+    await asyncio.to_thread(business.guard_generation, user, asked, content_type, "create")
     tpl = None
     if template_id.strip().isdigit():
         with pool.connection() as conn:
@@ -743,18 +770,28 @@ async def create_job(
         tpl = t["id"] if t else None
 
     with pool.connection() as conn:
+        # One new post of a user at a time, so two clicks in the same moment cannot both pass the checks below
+        conn.execute("SELECT pg_advisory_xact_lock(7301, %s)", (user["id"],))
         recent = conn.execute(
-            "SELECT COUNT(*) AS n FROM content_jobs WHERE owner_id=%s AND created_at > NOW() - INTERVAL '1 hour'",
+            "SELECT COUNT(*) AS n FROM content_jobs WHERE owner_id=%s AND created_at > clock_timestamp() - INTERVAL '1 hour'",
             (user["id"],),
         ).fetchone()["n"]
         if recent >= 10:
             raise HTTPException(429, "Too many jobs this hour. Try again later.")
+        # brands.py adds a line with the business name to the saved text, so that line is allowed after the same words
+        twin = conn.execute("SELECT id FROM content_jobs WHERE owner_id=%s AND status='generating' AND created_at > NOW() - "
+                            "INTERVAL '10 minutes' AND (instruction=%s OR starts_with(instruction, %s))",
+                            (user["id"], instruction, instruction + "\nThis post is for ")).fetchone()
+        if twin:      # a double click, or the same request sent again: never pay twice for it
+            raise HTTPException(409, f"The agent is already making this post ({post_code(twin['id'])}). Wait until it is ready.")
         job = conn.execute(
             "INSERT INTO content_jobs (owner_id, instruction, brief, status, content_type, model_choice, "
-            "user_prompt, post_format, image_model, video_model, template_id) "
-            "VALUES (%s,%s,'','generating',%s,%s,%s,%s,%s,%s,%s) RETURNING id",
-            (user["id"], instruction, content_type, model, prompt, post_format, image_model, video_model, tpl),
+            "user_prompt, post_format, image_model, video_model, template_id, media_options, scheduled_at, scheduled_platform) "
+            "VALUES (%s,%s,'','generating',%s,%s,%s,%s,%s,%s,%s,%s,%s,%s) RETURNING id",
+            (user["id"], instruction, content_type, model, prompt, post_format, image_model, video_model, tpl,
+             Jsonb({**{k: plan[k] for k in ("images", "video", "seconds", "aspect", "sound")}, "track": (opts or {}).get("track", "")}), planned, "all" if planned else None),
         ).fetchone()
+        daily.reserve(conn, user["id"], user.get("admin_id"), job["id"], need_images, 1 if plan["video"] else 0)   # today's credits
         audit(conn, user["id"], "job_created", job["id"])
         if brand_id == "auto":  # one business only: the post is for it, and the agent is told its name and type
             own = brands.user_brands(conn, user["id"])
@@ -768,7 +805,9 @@ async def create_job(
         for i, (ext, data) in enumerate(uploads, 1):
             (folder / f"attachment_{i}{ext}").write_bytes(data)
 
-    background.add_task(run_agent, pool, job["id"])
+    with pool.connection() as conn:     # after the files are saved: a worker may start at once
+        worker.queue_generation(conn, job["id"])
+    worker.WAKE_GEN.set()
     return {"id": job["id"]}
 
 @app.get("/api/jobs")
@@ -778,8 +817,12 @@ def list_jobs(user=Depends(current_user)):
             """
             SELECT j.id, 'POST-' || (100000 + j.id) AS post_code, j.status, j.seo_title,
                    left(j.instruction, 100) AS instruction, j.created_at, j.scheduled_at, j.scheduled_platform,
+                   j.updated_at, j.first_publish_at, j.pub_state, j.pub_after, j.rejection_reason, j.selected_asset_ids, j.content_type,
+                   (SELECT string_agg(b.name, ', ' ORDER BY b.name) FROM brands b WHERE b.id = ANY(j.brand_ids)) AS business,
+                   COALESCE((SELECT jsonb_agg(jsonb_build_object('platform', p.platform, 'status', p.status, 'account', p.account_name,
+                             'error', p.error) ORDER BY p.id) FROM platform_posts p WHERE p.job_id=j.id AND p.status <> 'skipped'), '[]') AS results,
                    (SELECT a.id FROM assets a WHERE a.job_id = j.id AND a.kind = 'image'
-                    ORDER BY a.id LIMIT 1) AS thumb,
+                    ORDER BY (a.id = ANY(j.selected_asset_ids)) DESC, a.id LIMIT 1) AS thumb,
                    (SELECT COUNT(*) FROM assets a WHERE a.job_id = j.id AND a.kind = 'image') AS images,
                    EXISTS (SELECT 1 FROM assets a WHERE a.job_id = j.id AND a.kind = 'video') AS has_video,
                    COALESCE((SELECT s.output->>'aspect_ratio' FROM job_steps s
@@ -809,7 +852,52 @@ def read_job(job_id: int, user=Depends(current_user)):
     for a in raw:
         f = (STORAGE_DIR / a["storage_path"]).resolve()
         assets.append({"id": a["id"], "kind": a["kind"], "missing": not (f.is_relative_to(root) and f.is_file())})
-    return {**job, "steps": steps, "assets": assets}
+    with pool.connection() as conn:
+        line = worker.place_in_line(conn, job_id) if job["gen_state"] == "queued" else 0
+    return {**job, "steps": steps, "assets": assets, "waiting_before": line, "needs_selection": _needs_choice(job, assets)}
+
+
+def _needs_choice(job: dict, assets: list) -> bool:
+    """True while the user still has to pick what goes out (never picked by the app itself)."""
+    return len(assets) > 1 and not set(job["selected_asset_ids"] or []) & {a["id"] for a in assets}
+
+
+class SelectionIn(BaseModel):
+    asset_ids: list[int]
+
+
+@app.put("/api/jobs/{job_id}/selection")
+def select_media(job_id: int, body: SelectionIn, user=Depends(require_user)):
+    """The user clicked the picture(s) and/or the video to post. Exactly these are shown to the admin and posted."""
+    job = get_job_or_404(job_id, user)
+    if job["status"] not in ("draft", "rejected"):
+        raise HTTPException(409, "The choice can be changed only before the post is sent to the admin.")
+    want = list(dict.fromkeys(body.asset_ids))
+    with pool.connection() as conn:
+        have = {r["id"] for r in conn.execute("SELECT id FROM assets WHERE job_id=%s", (job_id,)).fetchall()}
+        if any(i not in have for i in want):
+            raise HTTPException(400, "That picture does not belong to this post.")
+        conn.execute("UPDATE content_jobs SET selected_asset_ids=%s, updated_at=NOW() WHERE id=%s", (want, job_id))
+        audit(conn, user["id"], "media_selected", job_id, {"assets": want})
+    return {"ok": True, "selected_asset_ids": want}
+
+
+def _when(raw: str) -> datetime:
+    try:
+        at = datetime.fromisoformat(raw.strip().replace("Z", "+00:00"))
+    except ValueError:
+        raise HTTPException(400, "The date and time could not be read.")
+    return _check_when(at)
+
+
+def _check_when(at: datetime) -> datetime:
+    if at.tzinfo is None:
+        raise HTTPException(400, "The scheduled time must include a time zone.")
+    if at < datetime.now(timezone.utc) + timedelta(seconds=30):
+        raise HTTPException(400, "Choose a time in the future.")
+    if at > datetime.now(timezone.utc) + timedelta(days=366):
+        raise HTTPException(400, "Choose a date within one year.")
+    return at
 
 
 # ---------------- Manager approval and calendar actions ----------------
@@ -846,7 +934,7 @@ class DecisionIn(BaseModel):
     brand_ids: list[int] | None = None  # Approve: the business(es) the admin picked
 
 @app.post("/api/jobs/{job_id}/approve")
-def approve_job(job_id: int, background: BackgroundTasks, body: DecisionIn | None = None,
+def approve_job(job_id: int, body: DecisionIn | None = None,
                 user=Depends(require_manager)):
     job = get_job_or_404(job_id, user)
     if job["status"] != "pending_approval":
@@ -861,15 +949,24 @@ def approve_job(job_id: int, background: BackgroundTasks, body: DecisionIn | Non
     with pool.connection() as conn:
         if brands.targets(conn, job_id)["needs_choice"]:
             raise HTTPException(409, "Choose which business this post is for, then approve.")
-    text = f"POST ID: {code} is approved by Admin" + (f". Message from Admin: {note}" if note else "")
+    later = job["scheduled_at"] and job["scheduled_at"] > datetime.now(timezone.utc)
+    auto = get_ws()["automation"].get("auto_publish", True)
+    text = f"POST ID: {code} is approved by Admin" + (
+        f" and will be posted on {business._loc(job['scheduled_at']):%d-%m-%Y at %H:%M}" if later else
+        "" if auto else ". Press Post now on Pending Actions to post it") + (f". Message from Admin: {note}" if note else "")
     with pool.connection() as conn:
-        conn.execute(
-            "UPDATE content_jobs SET status='approved', approved_by_admin=%s, approved_at=NOW(), "
-            "rejection_reason=NULL, admin_note=%s, updated_at=NOW() WHERE id=%s", (admin_id_of(user), note, job_id))
+        done = conn.execute(
+            "UPDATE content_jobs SET status='approved', approved_by_admin=%s, approved_at=NOW(), decided_at=NOW(), pub_state=NULL, "
+            "pub_after=NULL, rejection_reason=NULL, admin_note=%s, updated_at=NOW() WHERE id=%s AND status='pending_approval'",
+            (admin_id_of(user), note, job_id)).rowcount
+        if not done:
+            raise HTTPException(409, "This post was already answered.")
         audit(conn, user["id"], "job_approved", job_id, {"message": note} if note else None)
         notify(conn, "user", job["owner_id"], "approved", "pending", job_id, text)
-    background.add_task(publish_job, pool, job_id)  # the agent posts it automatically
-    return {"ok": True, "post_code": code}
+        if auto and not later:      # the posting queue does the rest; a planned post waits for its time (worker.py)
+            worker.queue_publish(conn, job_id)
+    worker.WAKE_PUB.set()
+    return {"ok": True, "post_code": code, "scheduled_at": job["scheduled_at"].isoformat() if later else None}
 
 
 @app.post("/api/jobs/{job_id}/reject")
@@ -883,12 +980,17 @@ def reject_job(job_id: int, body: DecisionIn, user=Depends(require_manager)):
     code = post_code(job_id)
     with pool.connection() as conn:
         conn.execute(
-            "UPDATE content_jobs SET status='rejected', rejection_reason=%s, admin_note=%s, scheduled_at=NULL, "
+            "UPDATE content_jobs SET status='rejected', rejection_reason=%s, admin_note=%s, decided_at=NOW(), scheduled_at=NULL, "
             "scheduled_platform=NULL, updated_at=NOW() WHERE id=%s", (reason, reason, job_id))
         audit(conn, user["id"], "job_rejected", job_id, {"reason": reason})
         notify(conn, "user", job["owner_id"], "revoked", "pending", job_id,
                f"POST ID: {code} was revoked by Admin. Reason: {reason}")
     return {"ok": True, "post_code": code}
+
+
+def _post_text(title, description, copy) -> str:
+    """The words of a finished post, for the business check: title, description and every caption."""
+    return "\n".join(str(x) for x in (title, description, *dict.fromkeys((copy or {}).values())) if x)
 
 
 @app.post("/api/jobs/{job_id}/submit")
@@ -903,19 +1005,24 @@ def submit_job(job_id: int, user=Depends(require_user)):
         raise HTTPException(409, "Only drafts and revoked items can be sent for approval.")
 
     # The finished post must still be for the user's own business (and sending must not be switched off)
-    business.guard_generation(user, " ".join(str(x or "") for x in (job["seo_title"], job["description"])),
-                              "auto", "submit")
+    business.guard_generation(user, _post_text(job["seo_title"], job["description"], job["copy_by_platform"]), "auto", "submit")
 
     code = post_code(job_id)
 
     brands.refresh_auto(pool, job_id)
 
     with pool.connection() as conn:
-        conn.execute(
-            "UPDATE content_jobs SET status='pending_approval', "
-            "rejection_reason=NULL, updated_at=NOW() WHERE id=%s",
+        have = conn.execute("SELECT id, kind FROM assets WHERE job_id=%s", (job_id,)).fetchall()
+        if _needs_choice(job, have):
+            raise HTTPException(409, "First click the picture (or the video) you want to post, then send it.")
+        daily.take_submit(conn, user["id"], user.get("admin_id"), job_id)
+        sent = conn.execute(
+            "UPDATE content_jobs SET status='pending_approval', submitted_at=NOW(), pub_state=NULL, pub_after=NULL, "
+            "rejection_reason=NULL, updated_at=NOW() WHERE id=%s AND status IN ('draft','rejected')",
             (job_id,)
-        )
+        ).rowcount
+        if not sent:
+            raise HTTPException(409, "This post was already sent.")
 
         audit(conn, user["id"], "job_submitted", job_id)
 
@@ -930,31 +1037,74 @@ def submit_job(job_id: int, user=Depends(require_user)):
     return {"ok": True, "post_code": code}
 
 @app.post("/api/jobs/{job_id}/publish")
-def publish_now(job_id: int, background: BackgroundTasks, user=Depends(current_user)):
+def publish_now(job_id: int, user=Depends(current_user)):
     """Retry posting. Works only for content an admin has approved."""
     job = get_job_or_404(job_id, user)
     if job["status"] not in ("approved", "partly_failed"):
         raise HTTPException(409, "Only approved content can be posted.")
-    background.add_task(publish_job, pool, job_id)
+    business.guard_simple(user, "publish")
+    with pool.connection() as conn:
+        if job["scheduled_at"] and job["scheduled_at"] > datetime.now(timezone.utc):   # "Post now" instead of waiting
+            conn.execute("UPDATE content_jobs SET scheduled_at=NOW() WHERE id=%s", (job_id,))
+        worker.queue_publish(conn, job_id)
+    worker.WAKE_PUB.set()
     return {"ok": True}
+
+CAN_PLAN = ("draft", "rejected", "pending_approval", "approved")
+
+
+def _plan_job(conn, user: dict, job: dict, at: datetime, platform: str) -> None:
+    if job["status"] not in CAN_PLAN:
+        raise HTTPException(409, f"{post_code(job['id'])} is already posted or still being made, so it cannot be planned.")
+    if platform != "all" and platform not in PLATFORMS:
+        raise HTTPException(400, "Unknown platform.")
+    n = conn.execute("UPDATE content_jobs SET scheduled_at=%s, scheduled_platform=%s, pub_state=NULL, pub_after=NULL, updated_at=NOW() "
+                     "WHERE id=%s AND pub_state IS DISTINCT FROM 'running'", (at, platform, job["id"])).rowcount
+    if not n:
+        raise HTTPException(409, "This post is being posted right now.")
+    audit(conn, user["id"], "job_scheduled", job["id"], {"at": at.isoformat(), "platform": platform})
+
 
 @app.put("/api/jobs/{job_id}/schedule")
 def schedule_job(job_id: int, body: ScheduleIn, user=Depends(current_user)):
+    """Any post that is not out yet can get a date. It goes out at that time once the admin has approved it."""
     job = get_job_or_404(job_id, user)
-    if job["status"] != "approved":
-        raise HTTPException(409, "Only approved content can be scheduled. A manager must approve it first.")
-    if body.platform not in PLATFORMS:
-        raise HTTPException(400, "Unknown platform.")
-    if body.scheduled_at.tzinfo is None:
-        raise HTTPException(400, "The scheduled time must include a time zone.")
     with pool.connection() as conn:
-        conn.execute(
-            "UPDATE content_jobs SET scheduled_at=%s, scheduled_platform=%s, updated_at=NOW() WHERE id=%s",
-            (body.scheduled_at, body.platform, job_id),
-        )
-        audit(conn, user["id"], "job_scheduled", job_id,
-              {"at": body.scheduled_at.isoformat(), "platform": body.platform})
+        _plan_job(conn, user, job, _check_when(body.scheduled_at), body.platform)
+    return {"ok": True, "waiting_for_approval": job["status"] != "approved"}
+
+
+@app.delete("/api/jobs/{job_id}/schedule")
+def unschedule_job(job_id: int, user=Depends(current_user)):
+    job = get_job_or_404(job_id, user)
+    if job["status"] not in CAN_PLAN:
+        raise HTTPException(409, "This post is already out.")
+    with pool.connection() as conn:
+        conn.execute("UPDATE content_jobs SET scheduled_at=NULL, scheduled_platform=NULL, updated_at=NOW() WHERE id=%s", (job_id,))
+        audit(conn, user["id"], "job_unscheduled", job_id)
     return {"ok": True}
+
+
+class BulkScheduleIn(BaseModel):
+    job_ids: list[int]
+    first_at: datetime
+    every_hours: int = 24
+    platform: str = "all"
+
+
+@app.post("/api/calendar/bulk")
+def bulk_schedule(body: BulkScheduleIn, user=Depends(require_user)):
+    """Bulk schedule: the first post at first_at, the next ones every_hours later each."""
+    ids = list(dict.fromkeys(body.job_ids))
+    if not 1 <= len(ids) <= 60:
+        raise HTTPException(400, "Choose 1 to 60 posts.")
+    if not 1 <= body.every_hours <= 24 * 14:
+        raise HTTPException(400, "The time between posts must be 1 hour to 14 days.")
+    jobs, at = [get_job_or_404(i, user) for i in ids], _check_when(body.first_at)
+    with pool.connection() as conn:
+        for i, job in enumerate(jobs):
+            _plan_job(conn, user, job, at + timedelta(hours=body.every_hours * i), body.platform)
+    return {"ok": True, "count": len(jobs)}
 
 
 @app.post("/api/jobs/{job_id}/draft")
@@ -964,7 +1114,7 @@ def move_to_draft(job_id: int, user=Depends(current_user)):
         raise HTTPException(409, "This item cannot be moved to draft right now.")
     with pool.connection() as conn:
         conn.execute(
-            "UPDATE content_jobs SET status='draft', scheduled_at=NULL, scheduled_platform=NULL, "
+            "UPDATE content_jobs SET status='draft', scheduled_at=NULL, scheduled_platform=NULL, pub_state=NULL, pub_after=NULL, "
             "approved_by=NULL, approved_at=NULL, updated_at=NOW() WHERE id=%s",
             (job_id,),
         )
@@ -1008,13 +1158,21 @@ def duplicate_job(job_id: int, user=Depends(require_user)):
 @app.delete("/api/jobs/{job_id}")
 def delete_job(job_id: int, user=Depends(current_user)):
     job = get_job_or_404(job_id, user)
+    if job["status"] == "publishing":
+        raise HTTPException(409, "This post is going out right now. Wait a moment.")
     if job["status"] == "generating":
-        raise HTTPException(409, "The agent is still working on this. Wait for it to finish.")
+        with pool.connection() as conn:      # still waiting in line: it can be cancelled and the credits come back
+            waiting = conn.execute("UPDATE content_jobs SET gen_state='done', status='failed' WHERE id=%s AND gen_state='queued' "
+                                   "AND gen_attempts=0 RETURNING id", (job_id,)).fetchone()
+            if not waiting:
+                raise HTTPException(409, "The agent is still working on this. Wait for it to finish.")
+            daily.settle(conn, job_id, 0, 0, failed=True)
     root = STORAGE_DIR.resolve()
     with pool.connection() as conn:
         paths = [r["storage_path"] for r in conn.execute(
             "SELECT storage_path FROM assets WHERE job_id=%s", (job_id,)).fetchall()]
-        audit(conn, user["id"], "job_deleted", None, {"job_id": job_id, "title": job["seo_title"]})
+        audit(conn, user["id"], "job_deleted", None, {"job_id": job_id, "title": job["seo_title"],
+                                                        "post": reports.snapshot(conn, job_id)})
         conn.execute("DELETE FROM content_jobs WHERE id=%s", (job_id,))  # steps, assets and posts go with it
 
     removed = 0
@@ -1038,6 +1196,14 @@ class JobEdit(BaseModel):
     copy_by_platform: dict[str, str] | None = None
 
 
+def _check_edit(user, job, title, desc, copy) -> None:
+    """A post already sent to the admin is checked again when its words change. Drafts are checked when they are sent."""
+    before = _post_text(job["seo_title"], job["description"], job["copy_by_platform"])
+    after = _post_text(title, desc, copy)
+    if job["owner_id"] == user["id"] and job["status"] not in ("draft", "rejected") and after != before:
+        business.guard_generation(user, after, "auto", "edit")
+
+
 EDITABLE_STATUSES = ("draft", "rejected", "pending_approval")
 
 
@@ -1048,6 +1214,7 @@ def edit_job(job_id: int, body: JobEdit, user=Depends(current_user)):
         raise HTTPException(403, "Only the author can edit this content.")
     if job["status"] not in EDITABLE_STATUSES:
         raise HTTPException(409, "Only drafts, rejected items and items awaiting approval can be edited.")
+    business.guard_simple(user, "generate")
 
     title, desc = job["seo_title"], job["description"]
     tags, copy = list(job["hashtags"] or []), dict(job["copy_by_platform"] or {})
@@ -1078,6 +1245,7 @@ def edit_job(job_id: int, body: JobEdit, user=Depends(current_user)):
             if p == "x" and len(text) > 280:
                 raise HTTPException(400, "The X caption must be 280 characters or fewer.")
             copy[p] = text
+    _check_edit(user, job, title, desc, copy)
 
     with pool.connection() as conn:
         conn.execute(
@@ -1349,7 +1517,7 @@ def pending_actions(user=Depends(require_user)):
         jobs = conn.execute(
             """
             SELECT j.id, 'POST-' || (100000 + j.id) AS post_code, COALESCE(j.seo_title, left(j.instruction, 80)) AS title,
-                   j.status, j.updated_at, j.approved_at, j.rejection_reason, j.admin_note,
+                   j.status, j.updated_at, j.approved_at, j.rejection_reason, j.admin_note, j.scheduled_at, j.pub_state, j.pub_after,
                     (SELECT string_agg(b.name, ', ' ORDER BY b.name) FROM brands b WHERE b.id = ANY(j.brand_ids)) AS business,
                    COALESCE((SELECT MAX(a.created_at) FROM audit_log a WHERE a.job_id = j.id
                              AND a.action IN ('job_submitted','job_resubmitted')), j.created_at) AS submitted_at
@@ -1363,16 +1531,23 @@ def pending_actions(user=Depends(require_user)):
             "WHERE job_id = ANY(%s) ORDER BY id", (ids,)
         ).fetchall() if ids else []
         have = conn.execute("SELECT COUNT(*) AS n FROM platform_connections WHERE user_id=%s", (user["id"],)).fetchone()["n"]
+        today = worker.day_posts(conn, user["id"], business.today_local())
+        credits = daily.mine(conn, user["id"], user.get("admin_id"))
     by_job: dict = {}
     for p in posts:
         by_job.setdefault(p["job_id"], []).append(p)
-    return {"mode": publish_mode(), "connected": have,
+    count = lambda r: sum(1 for x in today if x["result"] == r)
+    return {"mode": publish_mode(), "connected": have, "credits": credits, "mail_hour": worker.mail_hour(),
+            "today": {"day": business.today_local().isoformat(), "total": len(today), "posted": count("posted"), "partly": count("partly"),
+                      "failed": count("failed"), "posts": [{**x, "lines": [{"text": t, "ok": ok} for t, ok in x["lines"]]} for x in today]},
             "items": [{**j, "platforms": by_job.get(j["id"], [])} for j in jobs]}
 
 
 @app.get("/api/admin/approvals")
 def admin_approvals(status: str = "pending", user_id: int | None = None, date_from: str | None = None,
-                    date_to: str | None = None, q: str | None = None, user=Depends(require_super)):
+                    date_to: str | None = None, q: str | None = None, business_type: str | None = None,
+                    business_id: int | None = None, platform: str | None = None, admin_id: int | None = None,
+                    user=Depends(require_super)):
     groups = {"pending": ["pending_approval"],
               "approved": ["approved", "publishing", "published", "partly_failed"],
               "revoked": ["rejected"]}
@@ -1388,7 +1563,10 @@ def admin_approvals(status: str = "pending", user_id: int | None = None, date_fr
         except ValueError:
             raise HTTPException(400, "Dates must look like 2026-11-30.")
 
-    params = {"st": groups[status], "uid": user_id, "df": day(date_from), "dt": day(date_to),
+    d1, d2 = day(date_from), day(date_to)       # whole days in India time
+    params = {"st": groups[status], "uid": user_id, "df": business._bounds(d1)[0] if d1 else None,
+              "dt": business._bounds(d2)[1] if d2 else None, "bt": business_type or None, "bid": business_id, "pf": platform or None,
+              "adm": admin_id,
               "q": f"%{q.strip()}%" if q and q.strip() else None, "aid": admin_id_of(user)}
     with pool.connection() as conn:
         rows = conn.execute(
@@ -1398,16 +1576,30 @@ def admin_approvals(status: str = "pending", user_id: int | None = None, date_fr
                      j.status, j.owner_id, u.userfullname AS owner, u.useremail AS owner_email, j.rejection_reason, j.admin_note,
                      COALESCE((SELECT MAX(a.created_at) FROM audit_log a WHERE a.job_id = j.id
                                AND a.action IN ('job_submitted','job_resubmitted')), j.created_at) AS submitted_at,
-                     (SELECT a.id FROM assets a WHERE a.job_id = j.id AND a.kind = 'image' ORDER BY a.id LIMIT 1) AS thumb,
-                     EXISTS (SELECT 1 FROM assets a WHERE a.job_id = j.id AND a.kind = 'video') AS has_video
-              FROM content_jobs j JOIN users u ON u.userid = j.owner_id
+                     (SELECT a.id FROM assets a WHERE a.job_id = j.id AND a.kind = 'image'
+                      AND (j.selected_asset_ids = '{}' OR a.id = ANY(j.selected_asset_ids)) ORDER BY a.id LIMIT 1) AS thumb,
+                     EXISTS (SELECT 1 FROM assets a WHERE a.job_id = j.id AND a.kind = 'video'
+                      AND (j.selected_asset_ids = '{}' OR a.id = ANY(j.selected_asset_ids))) AS has_video,
+                     j.scheduled_at, j.scheduled_platform, u.adminid AS admin_id, ad.adminfullname AS admin_name,
+                     COALESCE((SELECT string_agg(b.name, ', ' ORDER BY b.name) FROM brands b WHERE b.id = ANY(j.brand_ids)), ub.name) AS business,
+                     COALESCE((SELECT array_agg(DISTINCT b.category) FROM brands b WHERE b.id = ANY(j.brand_ids)), ARRAY[ub.business_type]) AS business_types
+              FROM content_jobs j JOIN users u ON u.userid = j.owner_id LEFT JOIN admins ad ON ad.adminid = u.adminid
+              LEFT JOIN admin_businesses ub ON ub.id = u.business_id
               WHERE j.status = ANY(%(st)s)
                 AND (%(aid)s::bigint IS NULL OR u.adminid = %(aid)s::bigint)
+                AND (%(adm)s::bigint IS NULL OR u.adminid = %(adm)s::bigint)
                 AND (%(uid)s::bigint IS NULL OR j.owner_id = %(uid)s::bigint)
+                AND (%(bid)s::bigint IS NULL OR u.business_id = %(bid)s::bigint OR EXISTS (SELECT 1 FROM brands b
+                     WHERE b.id = ANY(j.brand_ids) AND b.business_id = %(bid)s::bigint))
+                AND (%(pf)s::text IS NULL OR j.scheduled_platform = %(pf)s::text
+                     OR EXISTS (SELECT 1 FROM platform_posts p WHERE p.job_id = j.id AND p.platform = %(pf)s::text AND p.status <> 'skipped')
+                     OR (COALESCE(j.scheduled_platform, 'all') = 'all' AND EXISTS (SELECT 1 FROM platform_connections c
+                         WHERE c.user_id = j.owner_id AND c.platform = %(pf)s::text)))
                 AND (%(q)s::text IS NULL OR j.seo_title ILIKE %(q)s OR j.instruction ILIKE %(q)s)
             ) t
-            WHERE (%(df)s::date IS NULL OR t.submitted_at::date >= %(df)s::date)
-              AND (%(dt)s::date IS NULL OR t.submitted_at::date <= %(dt)s::date)
+            WHERE (%(df)s::timestamptz IS NULL OR t.submitted_at >= %(df)s::timestamptz)
+              AND (%(dt)s::timestamptz IS NULL OR t.submitted_at < %(dt)s::timestamptz)
+              AND (%(bt)s::text IS NULL OR %(bt)s::text = ANY(t.business_types))
             ORDER BY t.submitted_at DESC LIMIT 200
             """, params).fetchall()
         c = conn.execute(
@@ -1416,7 +1608,8 @@ def admin_approvals(status: str = "pending", user_id: int | None = None, date_fr
             "COALESCE(SUM((status = 'rejected')::int),0) AS revoked FROM content_jobs j "
             "WHERE %(aid)s::bigint IS NULL OR j.owner_id IN (SELECT userid FROM users WHERE adminid = %(aid)s::bigint)",
             {"aid": admin_id_of(user)}).fetchone()
-    return {"items": rows, "counts": {k: int(v) for k, v in c.items()}}
+    items = [{**r, "business_label": ", ".join(business.label(t) for t in (r["business_types"] or []) if t)} for r in rows]
+    return {"items": items, "counts": {k: int(v) for k, v in c.items()}}
 # ---------------- Audit log ----------------
 @app.get("/api/audit")
 def audit_logs(user=Depends(require_manager)):
@@ -1600,7 +1793,7 @@ def health_items(db_ms: int | None = None):
         db_ms = round((time.perf_counter() - t0) * 1000)
     models = model_options()
     cf_ok = bool(os.environ.get("CF_ACCOUNT_ID") and os.environ.get("CF_API_TOKEN"))
-    video_ok = bool(os.environ.get("MAGIC_HOUR_API_KEY") or os.environ.get("FFMPEG_PATH") or shutil.which("ffmpeg"))
+    video_ok = bool(os.environ.get("FFMPEG_PATH") or shutil.which("ffmpeg"))
     storage_ok = STORAGE_DIR.exists() and os.access(STORAGE_DIR, os.W_OK)
     return [
         {"name": "Application Services", "ok": True, "note": "Running"},
@@ -1663,6 +1856,7 @@ def edit_job(job_id: int, body: JobEdit, user=Depends(current_user)):
             if len(text) > 3000 or (p == "x" and len(text) > 280):
                 raise HTTPException(400, f"The {p} caption is too long." + (" X allows 280 characters." if p == "x" else ""))
             copy[p] = text
+    _check_edit(user, job, title, desc, copy)
     resend = job["status"] == "approved"   # changed text must be approved again
     with pool.connection() as conn:
         conn.execute(
@@ -1671,7 +1865,7 @@ def edit_job(job_id: int, body: JobEdit, user=Depends(current_user)):
         )
         if resend:
             conn.execute(
-                "UPDATE content_jobs SET status='pending_approval', scheduled_at=NULL, scheduled_platform=NULL, "
+                "UPDATE content_jobs SET status='pending_approval', pub_state=NULL, pub_after=NULL, "
                 "approved_by=NULL, approved_at=NULL WHERE id=%s", (job_id,),
             )
         audit(conn, user["id"], "job_edited", job_id, {"sent_back": resend})
@@ -1685,6 +1879,9 @@ def cleanup_missing(user=Depends(current_user)):
         ids = [r["id"] for r in conn.execute(
             "SELECT id FROM content_jobs WHERE owner_id=%s AND status <> 'generating'", (user["id"],)).fetchall()]
         bad = sorted(_missing_jobs(conn, ids))
+        for jid in bad:
+            kept = reports.snapshot(conn, jid)
+            audit(conn, user["id"], "job_deleted", None, {"job_id": jid, "title": kept.get("title"), "why": "Its files were missing", "post": kept})
         if bad:
             conn.execute("DELETE FROM content_jobs WHERE id = ANY(%s)", (bad,))
             audit(conn, user["id"], "jobs_cleaned_up", None, {"count": len(bad)})
@@ -1710,4 +1907,9 @@ app.include_router(auth_extra.build_router(pool, current_user, set_login_cookie,
 # ---------------- Viral Content tab: top 10 viral ideas for a post (viral.py) ----------------
 app.include_router(viral.build_router(pool, require_user, audit))
 app.include_router(business.build_router(pool, current_user, audit))
- 
+
+# ---------------- Daily limits, Excel reports, post ideas ----------------
+app.include_router(daily.build_router(pool, current_user, audit))
+app.include_router(reports.build_router(pool, current_user, audit))
+app.include_router(planner.build_router(pool, require_user, audit))
+app.include_router(soundbank.build_router(require_user))

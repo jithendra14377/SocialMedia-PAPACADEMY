@@ -9,6 +9,7 @@ import {
   CheckCircle2, ChevronDown, ExternalLink, Eye, Flame, Heart, Loader2, Megaphone, MessageCircle, RefreshCw, Send, Sparkles,
 } from "lucide-react";
 import { BrandLogo, type Brand } from "@/components/BrandLogo";
+import { chosenAssets } from "@/components/MediaChooser";
 import { api } from "@/lib/api";
 import { useQueryParam } from "@/lib/useQueryParam";
 
@@ -28,7 +29,7 @@ type Research = {
 type Job = {
   id: number; status: string; instruction: string; seo_title: string | null; description: string | null;
   hashtags: string[]; keywords?: string[]; copy_by_platform: Record<string, string>;
-  assets: { id: number; kind: "image" | "video" }[];
+  assets: { id: number; kind: "image" | "video" }[]; selected_asset_ids: number[];
 };
 type JobItem = { id: number; status: string; seo_title: string | null; instruction: string; created_at: string; thumb: number | null };
 
@@ -134,6 +135,9 @@ export default function ViralContent() {
 
   const images = job?.assets.filter((a) => a.kind === "image") ?? [];
   const videos = job?.assets.filter((a) => a.kind === "video") ?? [];
+  const picks = job ? chosenAssets(job.assets, job.selected_asset_ids ?? []) : [];
+  const shownImage = picks.find((a) => a.kind === "image");
+  const shownVideo = ["instagram", "youtube"].includes(pplat) || !shownImage ? picks.find((a) => a.kind === "video") : undefined;
   const caption = job ? (job.copy_by_platform[pplat] ?? job.description ?? "") : "";
   const locked = job ? !EDITABLE.includes(job.status) : false;
 
@@ -334,12 +338,12 @@ export default function ViralContent() {
                   <BrandLogo brand={pplat} size={26} />
                   <div className="text-xs font-semibold">yourbrand</div>
                 </div>
-                {videos[0] ? (
-                  <video controls src={`/api/assets/${videos[0].id}/file`} className="w-full" />
-                ) : images[0] ? (
-                  <img src={`/api/assets/${images[0].id}/file`} alt="" className="w-full" />
+                {shownVideo ? (
+                  <video controls src={`/api/assets/${shownVideo.id}/file`} className="w-full" />
+                ) : shownImage ? (
+                  <img src={`/api/assets/${shownImage.id}/file`} alt="" className="w-full" />
                 ) : (
-                  <div className="aspect-square bg-slate-200" />
+                  <div className="grid aspect-square place-items-center bg-slate-200 p-4 text-center text-xs text-slate-600">Choose the picture to post in the Content tab.</div>
                 )}
                 <div className="space-y-1 px-3 py-2 text-xs">
                   <p className="line-clamp-6 whitespace-pre-wrap">{caption}</p>

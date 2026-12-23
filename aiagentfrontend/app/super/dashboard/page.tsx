@@ -38,7 +38,8 @@ export default function SuperDashboard() {
           <p className="text-sm text-violet-200/70">How many users and admins use PAPACADEMY Social Media, the tabs clients pay for, and the requests waiting for you.</p>
         </div>
         <div className="flex gap-2">
-          <Link href="/super/users" className="sf-btn-ghost px-4 py-2.5 text-sm">Users</Link>
+          <a href="/api/admin/exports/posts.xlsx" className="sf-btn-ghost px-4 py-2.5 text-sm">Yesterday&apos;s Excel</a>
+          <a href="/api/admin/exports/users.xlsx" className="sf-btn-ghost px-4 py-2.5 text-sm">Users Excel</a>
           <Link href="/super/admins?new=1" className="sf-btn-ghost px-4 py-2.5 text-sm">+ Create Admin</Link>
           <Link href="/super/permissions" className="sf-btn flex items-center gap-2 px-4 py-2.5 text-sm"><KeyRound className="h-4 w-4" /> Permissions</Link>
         </div>

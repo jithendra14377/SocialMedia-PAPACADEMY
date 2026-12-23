@@ -35,6 +35,11 @@ SYSTEM_DEFAULTS = {
                    "blocked_words": ["kill", "murder", "terror", "bomb", "nude", "porn", "sex", "drugs", "cocaine",
                                      "gun", "weapon", "hate", "racist", "suicide", "gamble", "casino", "scam"]},
     "audit": {"retention_days": 365},
+    # Daily limits (daily.py). -1 = no limit. Changed on Super Admin > Limits & Credits.
+    "daily": {"user_drafts": 8, "user_images": 15, "user_videos": 3, "user_submits": 5, "user_publishes": 5,
+              "team_images": 100, "team_videos": 15, "app_images": 1000, "app_videos": 100},
+    # The order in which image and video services are tried for "Auto" (media.py). Empty = the built-in order.
+    "media": {"image_order": [], "video_order": []},
 }
 
 _cache = {"at": 0.0, "value": None}
@@ -227,29 +232,25 @@ def email_password_changed(pool, name: str, email: str) -> None:
     send_mail_later(pool, email, f"Your {APP_NAME} password was changed", text, html)
 
 
-def email_post_result(pool, name: str, email: str, post_code: str, title: str, results: list[dict]) -> None:
-    """results: [{platform, account, status, external_id, error}] - one line per account the post went to."""
-    ok = [r for r in results if r.get("status") in ("posted", "simulated")]
-    bad = [r for r in results if r.get("status") == "failed"]
-    if not results:
-        return
-    if bad and not ok:
-        head = f"Post {post_code} could not be published"
-    elif bad:
-        head = f"Post {post_code} was published to {len(ok)} of {len(ok) + len(bad)} accounts"
-    else:
-        head = f"Post {post_code} was posted successfully to all your social media accounts"
-    lines = []
-    for r in results:
-        label = f"{r.get('platform', '').title()} - {r.get('account') or ''}".strip(" -")
-        if r.get("status") in ("posted", "simulated"):
-            lines.append(f"{label}: posted" + (f" (post id {r['external_id']})" if r.get("external_id") else ""))
-        elif r.get("status") == "failed":
-            lines.append(f"{label}: failed - {r.get('error') or 'unknown error'}")
-        else:
-            lines.append(f"{label}: {r.get('status')}")
-    text = f"Hi {name},\n\n{head}.\n\n" + (f"Post: {title}\n\n" if title else "") + "\n".join(lines) + \
-           f"\n\nSee all your posts: {login_url(pool)}/app/content"
-    html = _wrap(head, [f"Hi {_html.escape(name)},"] + ([f"<b>Post:</b> {_html.escape(title)}"] if title else []) +
-                 ["<br>".join(_html.escape(x) for x in lines)], ("Open my posts", f"{login_url(pool)}/app/content"))
-    send_mail_later(pool, email, head, text, html)
+def email_day_summary(pool, name: str, email: str, day_text: str, posts: list[dict]) -> tuple[bool, str]:
+    """Part G: ONE email in the morning with every post of yesterday.
+    posts: [{code, title, business, time, lines: [(text, ok)]}]. Returns (sent, error)."""
+    good = sum(1 for p in posts if p["result"] == "posted")
+    bad = sum(1 for p in posts if p["result"] == "failed")
+    part = len(posts) - good - bad
+    bits = [f"{good} posted"] + ([f"{part} partly posted"] if part else []) + ([f"{bad} failed"] if bad else [])
+    head = f"Your posts on {day_text}: {', '.join(bits)}"
+    text, blocks = [f"Hi {name},", "", f"Here is everything that was posted for you on {day_text}.", ""], []
+    h = _html.escape
+    for p in posts:
+        text.append(f"{p['time']}  {p['code']}  {p['title']}" + (f"  ({p['business']})" if p.get("business") else ""))
+        text += [f"    {'OK    ' if ok else 'FAILED'} {line}" for line, ok in p["lines"]] + [""]
+        rows = "<br>".join(f'<span style="color:{"#0E7C4A" if ok else "#B42318"}">{"&#10003;" if ok else "&#10007;"} {h(line)}</span>'
+                           for line, ok in p["lines"])
+        blocks.append(f'<b>{h(p["time"])} &middot; {h(p["code"])}</b>' + (f' &middot; {h(p["business"])}' if p.get("business") else "")
+                      + f'<br>{h(p["title"])}<br>{rows}')
+    link = f"{login_url(pool)}/app/pending"
+    text.append(f"See the details: {link}")
+    html = _wrap(head, [f"Hi {h(name)},", f"Here is everything that was posted for you on <b>{h(day_text)}</b>."] + blocks,
+                 ("Open Pending Actions", link))
+    return send_mail(pool, email, head, "\n".join(text), html)

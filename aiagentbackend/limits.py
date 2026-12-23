@@ -181,3 +181,5 @@ def install(pool):
     _pool = pool
     agent.brains = _brains
     media._ready = _ready
+    media.ORDER["image"] = lambda: get_system(pool)["media"].get("image_order")
+    media.ORDER["video"] = lambda: get_system(pool)["media"].get("video_order")

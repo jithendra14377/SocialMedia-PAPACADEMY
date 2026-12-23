@@ -59,7 +59,7 @@ export default function BusinessControl() {
         <div className="mr-auto">
           <h1 className="text-2xl font-bold leading-tight">Business Control</h1>
           <p className="text-sm text-violet-200/70">Every user works for one business of their admin. Approve or reject requests for another business,
-            look at warnings, and restrict, suspend, edit or delete users. A user is restricted automatically after {o?.strike_limit ?? 3} attempts.</p>
+            look at warnings, and restrict, suspend, edit or delete users. After {o?.strike_limit ?? 3} wrong attempts the Content tab is frozen, or connecting accounts is switched off, until you approve the request.</p>
         </div>
       </div>
       <div className="grid grid-cols-2 gap-3 md:grid-cols-4 xl:grid-cols-7">
@@ -400,8 +400,8 @@ function DailyReport() {
       <ErrorNote text={error} />
       {loading && !d ? <Loading /> : d && (
         <div className="space-y-3">
-          <p className="text-xs text-violet-200/70">The Excel file has one sheet each for: Summary, Admin Summary, Businesses, User Activity, Content Activity, Integration Activity,
-            Publishing Activity, Warnings, Requests, Support and All Actions. {Number(d.email.hour) < 0 ? "The automatic daily email is switched off (REPORT_EMAIL_HOUR)." : <>It is emailed to every Super Admin each day at {d.email.hour}:00
+          <p className="text-xs text-violet-200/70">The Excel file starts with the Daily Report (one row for each post) and has a sheet each for: Summary, Admin Summary, Businesses, User Activity, Content Activity, Integration Activity,
+            Publishing Activity, Warnings, Requests, Support and All Actions. {Number(d.email.hour) < 0 ? "The automatic daily email is switched off (REPORT_EMAIL_HOUR)." : <>Yesterday&apos;s report is emailed to every Super Admin each morning at {d.email.hour}:00
             {d.email.sent_at ? ` (sent today ${timeAgo(d.email.sent_at)} to ${d.email.to.join(", ")})` : " once email (SMTP) is set up in System Settings"}.</>}</p>
           <div className="grid grid-cols-2 gap-2 md:grid-cols-4 xl:grid-cols-6">
             {([["Admins", k.admins], ["Businesses", k.businesses], ["Users", k.users], ["Active users", k.active_users], ["Posts made", k.posts],

@@ -187,7 +187,7 @@ def tabs_needed(method: str, path: str) -> tuple[str, ...] | None:
         seg = path[len("/api/admin/"):].split("/", 1)[0]
         if method == "GET" and path.rstrip("/") in ("/api/admin/plans", "/api/admin/admins"):
             return None  # plan and admin names are shown in drop-downs on other tabs
-        return _ADMIN_SEG.get(seg)
+        return _ADMIN_SEG.get(seg)      # "exports" (Daily Reports) is not in the list: every admin may see the reports of their own team
     if path.rstrip("/") == "/api/approvals":
         return ("dashboard", "approvals")
     if _JOB_DECISION.match(path):

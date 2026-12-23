@@ -23,6 +23,7 @@ from pydantic import BaseModel
 import media
 import limits
 import business
+import reports as excel
 from accounts import admin_id_of, can_manage_user, clean_phone, is_super, owner_scope, users_scope
 from settings_mail import APP_NAME, email_welcome, login_url, send_mail, smtp_config, smtp_ready
 from settings_mail import SYSTEM_DEFAULTS, get_system, get_workspace, save_system
@@ -359,7 +360,7 @@ def build_router(pool, require_super, audit, notify, notify_admins, check_passwo
                 f"""SELECT u.userid AS id, u.userfullname AS name, u.useremail AS email, u.userphonenumber AS phone,
                        u.plan, 'user' AS team_role, u.status, u.created_at, u.last_active_at,
                        u.adminid, a.adminfullname AS admin_name, u.business_id, bz.name AS business_name,
-                       bz.business_type, u.business_strikes AS strikes,
+                       bz.business_type, u.business_strikes + u.content_strikes AS strikes,
                        (u.restrict_integrate OR u.restrict_generate OR u.restrict_publish) AS restricted,
                        (SELECT COUNT(*) FROM content_jobs j WHERE j.owner_id=u.userid AND j.created_at >= %(ms)s) AS used,
                        COALESCE((SELECT (pl.limits->>'ai_content')::int FROM plans pl WHERE pl.name=u.plan), 50) AS lim,
@@ -380,7 +381,7 @@ def build_router(pool, require_super, audit, notify, notify_admins, check_passwo
             u = conn.execute(
                 "SELECT u.userid AS id, u.userfullname AS name, u.useremail AS email, u.userphonenumber AS phone, u.plan, "
                 "'user' AS team_role, u.status, u.created_at, u.last_active_at, u.adminid, a.adminfullname AS admin_name, "
-                "u.business_id, bz.name AS business_name, bz.business_type, u.business_strikes AS strikes, "
+                "u.business_id, bz.name AS business_name, bz.business_type, u.business_strikes + u.content_strikes AS strikes, "
                 "u.restrict_integrate, u.restrict_generate, u.restrict_publish "
                 "FROM users u LEFT JOIN admins a ON a.adminid = u.adminid "
                 "LEFT JOIN admin_businesses bz ON bz.id = u.business_id WHERE u.userid=%s", (uid,)).fetchone()
@@ -890,8 +891,8 @@ def build_router(pool, require_super, audit, notify, notify_admins, check_passwo
             f"""SELECT j.id, 'POST-' || (100000 + j.id) AS post_code, COALESCE(j.seo_title, left(j.instruction, 80)) AS title,
                       j.instruction, j.description, j.hashtags, j.status, j.flagged, j.flag_reason, j.created_at, j.updated_at,
                       u.userid AS user_id, u.userfullname AS user_name, u.useremail AS user_email,
-                      (SELECT a.id FROM assets a WHERE a.job_id=j.id AND a.kind='image' ORDER BY a.id LIMIT 1) AS thumb,
-                      (SELECT a.id FROM assets a WHERE a.job_id=j.id AND a.kind='video' ORDER BY a.id LIMIT 1) AS video,
+                      (SELECT a.id FROM assets a WHERE a.job_id=j.id AND a.kind='image' ORDER BY (a.id = ANY(j.selected_asset_ids)) DESC, a.id LIMIT 1) AS thumb,
+                      (SELECT a.id FROM assets a WHERE a.job_id=j.id AND a.kind='video' ORDER BY (a.id = ANY(j.selected_asset_ids)) DESC, a.id LIMIT 1) AS video,
                       (SELECT COUNT(*) FROM assets a WHERE a.job_id=j.id AND a.kind='image') AS images,
                       COALESCE((SELECT array_agg(DISTINCT p.platform) FROM platform_posts p WHERE p.job_id=j.id
                                 AND p.status IN ('posted','simulated')), '{{}}') AS platforms,
@@ -958,7 +959,9 @@ def build_router(pool, require_super, audit, notify, notify_admins, check_passwo
                 f"JOIN users u ON u.userid=j.owner_id WHERE {U(user)} AND j.id=%s", (job_id,)).fetchone()
             if not j:
                 raise HTTPException(404, "Content not found.")
-            assets = conn.execute("SELECT id, kind, storage_path FROM assets WHERE job_id=%s ORDER BY id", (job_id,)).fetchall()
+            assets = conn.execute("SELECT a.id, a.kind, a.storage_path FROM assets a JOIN content_jobs j ON j.id=a.job_id "
+                                  "WHERE a.job_id=%s AND (j.status IN ('draft','rejected') OR j.selected_asset_ids='{}' OR a.id=ANY(j.selected_asset_ids)) "
+                                  "ORDER BY a.id", (job_id,)).fetchall()
             notes = conn.execute(
                 "SELECT a.id, a.detail, a.created_at, COALESCE(sa.adminfullname, sp.superadminfullname) AS admin FROM audit_log a "
                 "LEFT JOIN admins sa ON sa.adminid=a.actor_admin_id LEFT JOIN superadmins sp ON sp.superadminid=a.actor_superadmin_id "
@@ -1037,8 +1040,7 @@ def build_router(pool, require_super, audit, notify, notify_admins, check_passwo
         for kind, lst in (("image", media.IMAGE_MODELS), ("video", media.VIDEO_MODELS)):
             for m in lst:
                 use = media_use.get(m["id"][:50])
-                out.append({"id": m["id"], "name": m["label"], "model": m["model"], "provider": m["provider"].title()
-                            if m["provider"] != "huggingface" else "Hugging Face", "type": kind,
+                out.append({"id": m["id"], "name": m["label"], "model": m["model"], "provider": media.SERVICE.get(m["provider"], "Your server"), "type": kind,
                             "ready": limits.media_ready_ignoring_switch(m), "note": m["note"],
                             "usage_30d": use["n"] if use else 0, "last_used": use["last"] if use else None})
         for x in out:
@@ -1596,6 +1598,21 @@ def build_router(pool, require_super, audit, notify, notify_admins, check_passwo
                         "logins": logins["a"], "logins_delta": delta(logins["a"], logins["b"])},
                 "distribution": {x["t"]: x["n"] for x in dist}, "trend": trend, "labels": labels(len(trend)),
                 "alerts": sorted(sec_alerts, key=lambda a: a["at"], reverse=True)[:5], "retention_days": retention}
+
+    @r.get("/audit-logs/export.xlsx")
+    def audit_logs_xlsx(type: str = "", user_q: str = "", status: str = "", days: int = 30, q: str = "", admin: str = "",
+                        user=Depends(require_super)):
+        """The same list as the page, with the same filters, as a readable Excel file."""
+        w, p = _audit_where(user, type, user_q, status, days, q, int(admin) if admin.isdigit() else None)
+        with pool.connection() as conn:
+            rows = conn.execute(
+                f"SELECT a.created_at, a.action, a.job_id, a.detail, a.ip, a.status, ({EVENT_SQL}) AS event_type, {ACTOR_NAME} AS actor, "
+                f"{ACTOR_EMAIL} AS email, (SELECT b.name FROM admin_businesses b WHERE b.id::text = a.detail->>'business_id') AS business "
+                f"{AUDIT_FROM} WHERE {w} ORDER BY a.created_at DESC LIMIT 50000", p).fetchall()
+        return excel._file([("Audit logs", ["Time", "User", "Email", "Event type", "Action", "Details", "IP address", "Status"],
+                               [[business._loc(x["created_at"]), x["actor"] or "System", x["email"], x["event_type"].capitalize(),
+                                 excel.action_label(x["action"], x["detail"]), excel.action_details(x["detail"], x["job_id"], x["business"]),
+                                 x["ip"], x["status"].capitalize()] for x in rows])], f"{business.today_local():%d-%m-%Y} Audit Logs.xlsx")
 
     @r.put("/audit-logs/retention")
     def set_retention(body: RetentionIn, user=Depends(require_super)):

@@ -5,7 +5,7 @@ import { useQueryParam } from "@/lib/useQueryParam";
 import { AlertTriangle, Download, FileText, KeyRound, Search, ShieldAlert, Trash2, UserCog, Users, Webhook } from "lucide-react";
 import {
   Avatar, Badge, Donut, Empty, ErrorNote, Field, Kpi, Legend, LineChart, Loading, Modal, PAP, PageHeader, Pager, Panel, StatusBadge,
-  dateText, downloadCsv, num, send, title, useApi, useFlash,
+  dateText, num, send, title, useApi, useFlash,
 } from "@/components/admin/kit";
 import { timeAgo } from "@/lib/format";
  
@@ -38,13 +38,6 @@ export default function AuditPage() {
   const { data: d, error, reload } = useApi<Data>(`/admin/audit-logs?${params}`, 20000);
   useEffect(() => { if (d && retention === null) setRetention(d.retention_days); }, [d, retention]);
  
-  async function exportCsv() {
-    try {
-      const all = await send<Data>(`/admin/audit-logs?${new URLSearchParams({ type, status, days: String(days), user_q: userQ, q: query, page: "1", per_page: "1000" })}`, "GET");
-      downloadCsv("audit-logs.csv", [["Time", "User", "Email", "Event type", "Action", "Details", "IP", "Status"],
-        ...all.items.map((l) => [l.created_at, l.actor ?? "System", l.actor_email ?? "", l.event_type, l.action, describe(l), l.ip ?? "", l.status])]);
-    } catch (e) { flash.fail(e); }
-  }
   async function saveRetention() {
     try { await send("/admin/audit-logs/retention", "PUT", { retention_days: retention }); flash.ok("Retention saved."); } catch (e) { flash.fail(e); }
   }
@@ -59,7 +52,7 @@ export default function AuditPage() {
     <div className="space-y-4 pb-4">
       {flash.node}
       <PageHeader title="Audit Logs" subtitle="Who did what, when and from where."
-        actions={<button type="button" onClick={exportCsv} className="sf-btn inline-flex h-10 items-center gap-2 px-4 text-sm"><Download className="h-4 w-4" /> Export Logs</button>} />
+        actions={<a href={`/api/admin/audit-logs/export.xlsx?${params}`} className="sf-btn inline-flex h-10 items-center gap-2 px-4 text-sm"><Download className="h-4 w-4" /> Export Excel</a>} />
       <ErrorNote text={error} />
       <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3 2xl:grid-cols-6">
         <Kpi icon={FileText} label="Total Events" value={num(d.kpi.total)} delta={d.kpi.total_delta} spark={d.trend} />

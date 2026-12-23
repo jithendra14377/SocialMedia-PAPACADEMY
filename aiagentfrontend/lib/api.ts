@@ -6,7 +6,7 @@ export type BusinessBlock = {
   code: "business_blocked"; kind: string; request_kind: string; message: string;
   assigned: { id: number; name: string; type: string; label: string }[];
   detected_type: string | null; detected_label: string | null; platform: string | null;
-  strikes: number; strike_limit: number; restricted: boolean; can_request: boolean; excerpt: string;
+  strikes: number; strike_limit: number; restricted: boolean; frozen?: boolean; can_request: boolean; excerpt: string;
   types: { key: string; label: string }[];
 };
 export const BUSINESS_EVENT = "sf-business-block";

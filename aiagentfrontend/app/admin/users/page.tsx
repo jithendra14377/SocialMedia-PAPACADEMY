@@ -112,7 +112,8 @@ export default function UsersPage() {
         : "Create your users, and edit, suspend or delete them. Every user gets the full User Portal."}
         actions={<>
           <button type="button" onClick={() => setImporting(true)} className="sf-btn-ghost inline-flex h-10 items-center gap-2 px-3 text-sm"><Upload className="h-4 w-4" /> Import Users</button>
-          <button type="button" onClick={exportAll} className="sf-btn-ghost inline-flex h-10 items-center gap-2 px-3 text-sm"><Download className="h-4 w-4" /> Export</button>
+          <button type="button" onClick={exportAll} className="sf-btn-ghost inline-flex h-10 items-center gap-2 px-3 text-sm"><Download className="h-4 w-4" /> Export this list</button>
+          <a href="/api/admin/exports/users.xlsx" className="sf-btn-ghost inline-flex h-10 items-center gap-2 px-3 text-sm"><Download className="h-4 w-4" /> Users Excel</a>
           <button type="button" onClick={() => setAdding(true)} className="sf-btn inline-flex h-10 items-center gap-2 px-4 text-sm"><Plus className="h-4 w-4" /> Add User</button>
         </>} />
       <ErrorNote text={summary.error || list.error} />

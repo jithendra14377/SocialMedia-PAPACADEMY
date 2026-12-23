@@ -201,6 +201,8 @@ export default function AdminDashboard() {
           <button type="button" onClick={() => exportCsv(d)} className="sf-btn flex items-center gap-2 px-4 py-2.5 text-sm">
             <Download className="h-4 w-4" /> Export Report
           </button>
+          <a href="/api/admin/exports/posts.xlsx" className="sf-btn-ghost px-4 py-2.5 text-sm">Yesterday&apos;s Excel</a>
+          <a href="/api/admin/exports/users.xlsx" className="sf-btn-ghost px-4 py-2.5 text-sm">Users Excel</a>
         </div>
       </div>
 
