@@ -479,6 +479,8 @@ def build_router(pool, require_user, audit) -> APIRouter:
             return {"job_id": job_id, "status": "none", "ideas": [], "notes": {}, "chosen": []}
         if row["status"] == "running" and row["updated_at"] < _now() - timedelta(minutes=6):
             row = {**row, "status": "failed", "error": "The search took too long. Press Search again."}
+        if row["status"] == "running":
+            row = {**row, "elapsed": max(0, int((_now() - row["updated_at"]).total_seconds()))}
         return row
 
     @r.post("/api/viral/{job_id}/start")

@@ -9,6 +9,7 @@ import { BrandLogo, type Brand } from "@/components/BrandLogo";
 import { newPostForm, type Kit } from "@/components/ContentExtras";
 import { ContentFrozen, useMyBusiness } from "@/components/ContentFrozen";
 import { Credits, useCredits } from "@/components/Credits";
+import { MakingBar, Ticking } from "@/components/MakingPost";
 import { MediaChooser, type Asset } from "@/components/MediaChooser";
 import { PostTypePicker } from "@/components/PostTypePicker";
 import { SendDialog } from "@/components/SendDialog";
@@ -16,10 +17,10 @@ import { api } from "@/lib/api";
 import type { PostType } from "@/lib/postTypes";
 
 type Status = "idle" | "running" | "done" | "failed" | "waiting" | "off";
-type Step = { id: number; tool_name: string; status: "running" | "done" | "failed"; output: { error?: string; summary?: string } | null };
+type Step = { id: number; tool_name: string; status: "running" | "done" | "failed"; seconds: number | null; output: { error?: string; summary?: string } | null };
 type Job = {
   id: number; status: string; seo_title: string | null; description: string | null; hashtags: string[]; steps: Step[]; assets: Asset[];
-  selected_asset_ids: number[]; gen_state: string | null; waiting_before: number; scheduled_at: string | null;
+  selected_asset_ids: number[]; gen_state: string | null; waiting_before: number; elapsed: number | null; usual_seconds?: number | null; scheduled_at: string | null;
 };
 type Setup = { topic: string; images: number; video: boolean; seconds: number; date: string; place: string; model: string; kind: PostType | "" };
 const FIRST: Setup = { topic: "", images: 1, video: false, seconds: 10, date: "", place: "all", model: "auto", kind: "" };
@@ -92,6 +93,7 @@ export default function WorkflowPage() {
     if (loaded.current) return;
     loaded.current = true;
     api<Kit>("/me/brand-kit").then(setKit).catch(() => {});
+    api<{ id: number; status: string }[]>("/jobs").then((l) => { const now = l.find((j) => j.status === "generating"); if (now) setJobId((open) => open ?? now.id); }).catch(() => {});   // still running after a refresh
     api<{ id: string; label: string }[]>("/models").then(setModels).catch(() => {});
     api<{ platforms: Record<string, boolean>; video: { ready: boolean; detail: string } }>("/agents/status").then((r) => { setHave(r.platforms); setVideoNote(r.video.ready ? "" : r.video.detail); }).catch(() => {});
     api<{ nodes: Node[] }>("/workflows/default").then((w) => {
@@ -185,7 +187,7 @@ export default function WorkflowPage() {
         <div className="flex flex-wrap items-center gap-2">
           {msg && <span role="status" className={`max-w-md text-sm ${msg.ok ? "text-emerald-300" : "text-red-300"}`}>{msg.text}</span>}
           <button type="button" onClick={save} className="flex h-10 items-center gap-2 rounded-xl border border-violet-400/40 bg-white/5 px-4 text-sm hover:bg-white/10"><Save className="h-4 w-4" /> Save</button>
-          <button type="button" onClick={run} disabled={working} className="sf-btn flex h-10 items-center gap-2 px-5 text-sm"><Play className="h-4 w-4" /> {working ? "Running…" : "Run"}</button>
+          <button type="button" onClick={run} disabled={working} className="sf-btn flex h-10 items-center gap-2 px-5 text-sm"><Play className="h-4 w-4" /> {working ? <>Running… <Ticking base={job?.elapsed} /></> : "Run"}</button>
         </div>
       </div>
       <div className="mb-3"><Credits items={credits} /></div>
@@ -224,8 +226,9 @@ export default function WorkflowPage() {
         <div className="mt-3 grid gap-3 lg:grid-cols-[1fr_1.4fr]">
           <section className="sf-panel p-4">
             <h2 className="mb-2 font-bold">Steps</h2>
-            {job.gen_state === "queued" && <p className="text-sm text-cyan-200">In the queue{job.waiting_before ? `, ${job.waiting_before} before you` : ""}.</p>}
-            <ul className="space-y-1.5 text-sm">{job.steps.map((s) => { const [M, c] = MARK[s.status]; return <li key={s.id} className="flex gap-2">{M && <M className={`mt-0.5 h-4 w-4 shrink-0 ${c}`} />}<span>{SAY[s.tool_name] ?? s.tool_name}{s.output?.error ? <span className="text-red-300">: {s.output.error}</span> : ""}</span></li>; })}</ul>
+            {job.status === "generating" && <MakingBar jobId={job.id} elapsed={job.elapsed} usual={job.usual_seconds} waiting={job.gen_state === "queued" ? `In the queue${job.waiting_before ? `, ${job.waiting_before} before you` : ""}.` : ""} onDone={() => { loadJob(); reload(); }} />}
+            {job.gen_state === "cancelled" && <p className="mb-2 text-sm text-amber-200">You stopped this post. The credits for what was not made came back.</p>}
+            <ul className="space-y-1.5 text-sm">{job.steps.map((s) => { const [M, c] = MARK[s.status]; return <li key={s.id} className="flex gap-2">{M && <M className={`mt-0.5 h-4 w-4 shrink-0 ${c}`} />}<span>{SAY[s.tool_name] ?? s.tool_name}{s.output?.error ? <span className="text-red-300">: {s.output.error}</span> : ""}{s.seconds !== null && (s.status === "running" || s.seconds > 0) && <span className="ml-2 text-xs text-violet-200/70"><Ticking base={s.seconds} running={s.status === "running"} /></span>}</span></li>; })}</ul>
           </section>
           <section className="sf-panel p-4">
             <h2 className="mb-2 font-bold">Result</h2>

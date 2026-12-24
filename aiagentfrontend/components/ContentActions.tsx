@@ -1,7 +1,7 @@
 "use client";
 /* eslint-disable @next/next/no-img-element */
 import { useEffect, useRef, useState } from "react";
-import { Eye, MoreHorizontal, Pencil, Send, Trash2 } from "lucide-react";
+import { CircleStop, Eye, MoreHorizontal, Pencil, Send, Trash2 } from "lucide-react";
 import { api } from "@/lib/api";
 import { Dialog } from "./Dialog";
 import { chosenAssets } from "./MediaChooser";
@@ -32,7 +32,7 @@ export function ContentActions({ job, onChanged, onDeleted, variant = "header" }
   job: ActionJob; onChanged: () => void; onDeleted: (id: number) => void; variant?: "header" | "card";
 }) {
   const [menu, setMenu] = useState(false);
-  const [modal, setModal] = useState<null | "view" | "edit" | "delete" | "send">(null);
+  const [modal, setModal] = useState<null | "view" | "edit" | "delete" | "send" | "cancel">(null);
   const [full, setFull] = useState<Full | null>(null);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
@@ -79,6 +79,18 @@ export function ContentActions({ job, onChanged, onDeleted, variant = "header" }
       setBusy(false);
     }
   }
+  async function stop() {
+    setBusy(true); setError("");
+    try {
+      await api(`/jobs/${job.id}/cancel`, { method: "POST" });
+      setModal(null);
+      onChanged();
+    } catch (e) {
+      setError((e as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  }
   async function remove() {
     setBusy(true); setError("");
     try {
@@ -115,12 +127,27 @@ export function ContentActions({ job, onChanged, onDeleted, variant = "header" }
             title={canEdit ? undefined : "Only drafts, rejected items and items awaiting approval can be edited"} className={item}>
             <Pencil className="h-4 w-4" /> Edit
           </button>
+          {job.status === "generating" && (
+            <button role="menuitem" type="button" onClick={() => { setMenu(false); setError(""); setModal("cancel"); }} className={`${item} text-red-300 hover:bg-red-500/15`}>
+              <CircleStop className="h-4 w-4" /> Cancel
+            </button>
+          )}
           <button role="menuitem" type="button" disabled={!canDelete}
             onClick={() => { setMenu(false); setError(""); setModal("delete"); }}
-            title={canDelete ? undefined : "Wait for the agent to finish"} className={`${item} text-red-300 hover:bg-red-500/15`}>
+            title={canDelete ? undefined : "Cancel it first, or wait for the agent to finish"} className={`${item} text-red-300 hover:bg-red-500/15`}>
             <Trash2 className="h-4 w-4" /> Delete
           </button>
         </div>
+      )}
+      {modal === "cancel" && (
+        <Dialog title="Stop making this post?" onClose={closeModal}>
+          <p className="text-sm">What is already made is kept as a draft. The credits for the rest come back.</p>
+          {error && <p role="alert" className="mt-3 rounded-lg bg-red-500/15 px-3 py-2 text-sm text-red-300">{error}</p>}
+          <div className="mt-4 flex justify-end gap-2">
+            <button type="button" onClick={closeModal} className="rounded-xl border border-violet-400/40 px-4 py-2 text-sm hover:bg-white/10">No, go on</button>
+            <button type="button" onClick={stop} disabled={busy} className="rounded-xl bg-red-600 px-4 py-2 text-sm font-semibold text-white hover:bg-red-500 disabled:opacity-60">{busy ? "Stopping…" : "Yes, stop"}</button>
+          </div>
+        </Dialog>
       )}
       {modal === "view" && (
         <Dialog title="View content" wide onClose={closeModal}>

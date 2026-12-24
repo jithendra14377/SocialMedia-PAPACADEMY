@@ -14,9 +14,11 @@ ALTER TABLE content_jobs ADD COLUMN IF NOT EXISTS media_options      JSONB;
 ALTER TABLE content_jobs ADD COLUMN IF NOT EXISTS selected_asset_ids BIGINT[] NOT NULL DEFAULT '{}';
 
 -- ---------- Part E: the work queue. Work waits in the database, so a restart loses nothing ----------
-ALTER TABLE content_jobs ADD COLUMN IF NOT EXISTS gen_state      VARCHAR(10);   -- queued | running | done
+ALTER TABLE content_jobs ADD COLUMN IF NOT EXISTS gen_state      VARCHAR(10);   -- queued | running | done | cancelled
 ALTER TABLE content_jobs ADD COLUMN IF NOT EXISTS gen_queued_at  TIMESTAMPTZ;
 ALTER TABLE content_jobs ADD COLUMN IF NOT EXISTS gen_started_at TIMESTAMPTZ;
+ALTER TABLE content_jobs ADD COLUMN IF NOT EXISTS gen_finished_at TIMESTAMPTZ;
+ALTER TABLE job_steps    ADD COLUMN IF NOT EXISTS finished_at    TIMESTAMPTZ;
 ALTER TABLE content_jobs ADD COLUMN IF NOT EXISTS gen_attempts   INT NOT NULL DEFAULT 0;
 ALTER TABLE content_jobs ADD COLUMN IF NOT EXISTS pub_state      VARCHAR(10);   -- queued | running
 ALTER TABLE content_jobs ADD COLUMN IF NOT EXISTS pub_after      TIMESTAMPTZ;

@@ -3,7 +3,8 @@
 What is in this file:
   1. parse_media_request()  reads "2 images, 10 sec video" from the user's prompt
   2. IMAGE_MODELS / VIDEO_MODELS  the models shown in Advanced options > Image / Video
-  3. one small function per provider: Cloudflare (pictures) and Agnes AI (pictures and real video). Both are free
+  3. one small function per provider: Cloudflare (pictures) and Agnes AI (pictures and real video). Both are free.
+     Hugging Face (better models, paid with its credits) is in huggingface.py
   4. make_image() / make_video()  try the chosen model first, then the others as backups
   5. make_video()  joins AI clips with ffmpeg and cuts them to EXACTLY the asked length
 
@@ -17,6 +18,7 @@ from urllib.parse import urlparse
 import httpx
 from PIL import Image, ImageDraw, ImageFilter, ImageFont, ImageOps, ImageStat
 
+import run_control
 import soundbank
 
 UA = {"User-Agent": "SocialFlowAI/1.0"}
@@ -356,6 +358,9 @@ def provider_ready(provider):
         return bool(env("AGNES_API_KEY"))
     if provider == "slideshow":
         return bool(ffmpeg_path())
+    if provider == "huggingface":
+        import huggingface
+        return huggingface.ready()
     if provider in ("google", "fal"):
         return paid_on(provider)
     return False
@@ -379,6 +384,7 @@ def media_model_options():
                  "ready": _ready(m)} for m in models]
     return {"image": rows(IMAGE_MODELS), "video": rows(VIDEO_MODELS),
             "limits": {"images": MAX_IMAGES, "seconds": MAX_VIDEO_SECONDS, "min_seconds": MIN_VIDEO_SECONDS},
+            "auto": {k: next((m["label"] for m in _chain(k, "auto")), "") for k in ("image", "video")},
             "video_ready": bool(video_chain()), "image_ready": bool(image_chain())}
 
 
@@ -386,6 +392,7 @@ def media_model_options():
 # backup for pictures; its 4B model comes first because 9B uses up the free day after about 7 pictures. With AGNES_PAID=1 or GEMINI_PAID=1
 # the paid videos come first. Seedance is expensive, so it is used only when a user or the Super Admin picks it. The Super Admin can change the order on
 # Super Admin > Limits and Credits (system settings "media").
+# With HF_IMAGE_MODEL / HF_VIDEO_MODEL in .env that Hugging Face model comes before all of them (huggingface.py).
 # The picture video is used only when the user picks it, or as a backup with VIDEO_SLIDESHOW_FALLBACK=1 in .env.
 AUTO_IMAGE = ["agnes:image-2.5-flash", "cloudflare:flux-2-klein-4b", "cloudflare:flux-1-schnell", "cloudflare:flux-2-klein-9b",
               "cloudflare:phoenix-1.0"]
@@ -399,7 +406,9 @@ def auto_order(kind):
         mine = [i for i in (ORDER[kind]() if ORDER[kind] else []) if i in by_id]
     except Exception:
         mine = []
-    return mine or built_in
+    order = mine or built_in
+    import huggingface as hf             # a place that the Super Admin gave to the model from .env stays
+    return [i for i in hf.FIRST[kind] if i not in order] + order + [i for i in hf.LAST[kind] if i not in order]
 
 
 def _chain(kind, choice):
@@ -431,13 +440,19 @@ class KeyProblem(MediaError):
     """The key is wrong or today's free amount is used up: the other models of the same service would fail too."""
 
 
-SERVICE = {"cloudflare": "Cloudflare", "agnes": "Agnes AI", "freesound": "Freesound", "google": "Google", "fal": "fal.ai"}
+class TooSlow(MediaError):
+    """The time for this service is over: do not start the same thing again."""
+
+
+SERVICE = {"huggingface": "Hugging Face", "cloudflare": "Cloudflare", "agnes": "Agnes AI", "freesound": "Freesound", "google": "Google", "fal": "fal.ai"}
 
 
 def _http_error(name, r):
     """The full answer goes to the backend window. The user reads one short sentence."""
     print(f"[media] {name} HTTP {r.status_code}: {r.text[:300]}")
     who, code = SERVICE.get(name, name), r.status_code
+    if name == "huggingface" and (code == 402 or re.search(r"credit|billing|exceeded your monthly", r.text, re.I) and code in (401, 403, 429)):
+        return KeyProblem("The Hugging Face credits are used up. The owner can add credits at huggingface.co/settings/billing.")
     if code in (401, 403):
         return KeyProblem(f"The {who} key in .env is wrong or is not allowed to do this.")
     if code == 402 or (name == "cloudflare" and code == 429 and re.search(r"neuron|allocation|4006", r.text)):
@@ -489,22 +504,24 @@ def data_uri(path):
 
 
 AGNES = "https://apihub.agnes-ai.com"
-# How many videos may be made at the same moment. The free line starts about 1 a minute, so the others wait here.
+# How many videos may be started at the same moment. The free line starts about 1 a minute, so the others wait here.
 # With a paid plan raise AGNES_VIDEO_SLOTS and GENERATION_WORKERS in .env.
 AGNES_VIDEO = threading.BoundedSemaphore(max(1, min(20, env_int("AGNES_VIDEO_SLOTS", 1))))
 
 
 def _agnes(method, path, body=None, params=None, wait=0):
     """One request to Agnes AI. When its free line is full (429 / 503) it is asked again for up to `wait` seconds."""
+    wait = min(wait, run_control.left())
     head, end, pause = {"Authorization": f"Bearer {env('AGNES_API_KEY')}", **UA}, time.time() + wait, 15.0
-    with httpx.Client(timeout=360) as c:         # their guide advises up to 360 seconds
+    with httpx.Client(timeout=max(20, min(240, run_control.left()))) as c:
         while True:
+            run_control.check()
             r = c.request(method, AGNES + path, headers=head, json=body, params=params)
             if r.status_code == 200 or r.status_code == 201:
                 return r.json()
             if r.status_code not in (429, 502, 503, 504) or time.time() + pause > end:
                 raise _http_error("agnes", r)
-            time.sleep(pause)
+            run_control.pause(pause)
             pause = min(60.0, pause * 1.5)
 
 
@@ -546,16 +563,15 @@ def video_agnes(m, prompt, seconds, aspect, first=None):
     """first: the still this clip starts from. None = make one here, "" = the words only."""
     n = max(m["min"], min(m["clip"], int(math.ceil(seconds))))
     ratio = "3:4" if aspect == "4:5" else aspect
-    with AGNES_VIDEO:
-        frame = "" if m.get("text_only") else (first_frame(prompt, ratio) if first is None else first)
-        try:
-            return _agnes_clip(m, prompt, n, ratio, frame)
-        except KeyProblem:
+    frame = "" if m.get("text_only") else (first_frame(prompt, ratio) if first is None else first)
+    try:
+        return _agnes_clip(m, prompt, n, ratio, frame)
+    except (KeyProblem, TooSlow):
+        raise
+    except MediaError:
+        if not frame:
             raise
-        except MediaError:
-            if not frame:
-                raise
-            return _agnes_clip(m, prompt, n, ratio, "")      # once more from the words only
+        return _agnes_clip(m, prompt, n, ratio, "")      # once more from the words only
 
 
 def _agnes_clip(m, prompt, n, ratio, frame):
@@ -563,13 +579,16 @@ def _agnes_clip(m, prompt, n, ratio, frame):
             "aspect_ratio": ratio}
     if frame:
         body.update(mode="keyframe", first_frame=frame)
-    job = _agnes("POST", "/v1/videos", wait=600, body=body)
+    with run_control.turn(AGNES_VIDEO) as mine:      # only the start waits in line, so the next scene starts while this one is filmed
+        if not mine:
+            raise TooSlow("Agnes AI is very busy right now, so the video took too long.")
+        job = _agnes("POST", "/v1/videos", wait=600, body=body)
     vid = job.get("video_id") or job.get("id")
     if not vid:
         raise MediaError("Agnes AI did not start the video.")
-    end = time.time() + 1200
+    end = time.time() + min(600, run_control.left())
     while time.time() < end:
-        time.sleep(5)
+        run_control.pause(5)
         st = _agnes("GET", "/agnesapi", params={"video_id": vid, "model_name": m["model"]}, wait=120)
         if st.get("status") == "completed":
             url = st.get("url") or (st.get("metadata") or {}).get("url")
@@ -579,7 +598,7 @@ def _agnes_clip(m, prompt, n, ratio, frame):
         if st.get("status") == "failed":
             print(f"[media] agnes video failed: {json.dumps(st)[:300]}")
             raise MediaError("Agnes AI could not make this video. Change the words a little and try again.")
-    raise MediaError("Agnes AI took longer than 20 minutes.")
+    raise TooSlow("Agnes AI is very busy right now, so the video took too long.")
 
 
 def _cf_url(model):
@@ -605,7 +624,12 @@ def image_cloudflare(m, prompt, w, h):
     return _image_from_json(r.json())
 
 
-IMAGE_FUNCS = {"cloudflare": image_cloudflare, "agnes": image_agnes}
+def image_huggingface(m, prompt, w, h):
+    import huggingface
+    return huggingface.image(m, prompt, w, h)
+
+
+IMAGE_FUNCS = {"cloudflare": image_cloudflare, "agnes": image_agnes, "huggingface": image_huggingface}
 
 
 def video_google(m, prompt, seconds, aspect, first=None):
@@ -618,7 +642,29 @@ def video_fal(m, prompt, seconds, aspect, first=None):
     return studio_tools.video_seedance(m, prompt, seconds, aspect)
 
 
-VIDEO_FUNCS = {"agnes": video_agnes, "google": video_google, "fal": video_fal}
+def video_huggingface(m, prompt, seconds, aspect, first=None):
+    import huggingface
+    return huggingface.video(m, prompt, seconds, aspect, first)
+
+
+VIDEO_FUNCS = {"agnes": video_agnes, "google": video_google, "fal": video_fal, "huggingface": video_huggingface}
+
+
+def opening(m, prompt, aspect, refs=(), before=""):
+    """The still a clip starts from, made for the video model m. "" = that model works from the words only.
+    before: the opening of the first scene, so that every scene shows the same person, product and place."""
+    if m["provider"] == "agnes" and not m.get("text_only"):
+        return first_frame(prompt, "3:4" if aspect == "4:5" else aspect, [before] if before else refs, same=bool(before))
+    if not m.get("still") or env("VIDEO_FIRST_FRAME", "1") != "1":
+        return ""
+    import huggingface
+    words = ("Keep the same people, product, clothes, place and colours as in the reference picture, but show a new camera shot: " if before
+             else "Opening frame of a video, sharp and photographic: ") + prompt
+    try:
+        return huggingface.as_text(make_image(words, aspect, refs=[before] if before else refs, size=VIDEO_SIZE.get(aspect))[0])
+    except Exception as e:
+        print(f"[media] no opening picture, the video is made from the words only: {str(e)[:150]}")
+        return ""
 
 
 def cover(img, size):
@@ -630,7 +676,7 @@ def cover(img, size):
     return img.crop((left, top, left + W, top + H))
 
 
-def to_jpeg(raw, aspect):
+def to_jpeg(raw, aspect, size=None):
     """Every post picture becomes a JPEG of the right shape (Instagram only accepts JPEG)."""
     try:
         img = Image.open(io.BytesIO(raw)).convert("RGB")
@@ -641,25 +687,26 @@ def to_jpeg(raw, aspect):
     if max(ImageStat.Stat(img.resize((64, 64))).stddev) < 3:
         raise MediaError("the picture came back empty (one flat colour)")
     out = io.BytesIO()
-    cover(img, IMAGE_SIZE.get(aspect, (1080, 1080))).save(out, "JPEG", quality=92)
+    cover(img, size or IMAGE_SIZE.get(aspect, (1080, 1080))).save(out, "JPEG", quality=92)
     return out.getvalue()
 
 
-def make_image(prompt, aspect="1:1", choice="auto", refs=()):
+def make_image(prompt, aspect="1:1", choice="auto", refs=(), size=None):
     """Returns (jpeg_bytes, model_id). Tries the chosen model, then the backups. refs = the user's own product pictures."""
     chain = image_chain(choice)
     if not chain:
         raise MediaError("No picture service is ready. The owner must add the Cloudflare keys or AGNES_API_KEY to .env")
     if refs:                                     # only Agnes AI can look at the attached product picture
         chain.sort(key=lambda m: m["provider"] != "agnes")
-    w, h = IMAGE_SIZE.get(aspect, (1080, 1080))
+    w, h = size or IMAGE_SIZE.get(aspect, (1080, 1080))
     errors, dead = [], set()
     for m in chain:
         if m["provider"] in dead:
             continue
+        run_control.check()
         try:
             extra = {"refs": refs} if refs and m["provider"] == "agnes" else {}
-            return to_jpeg(IMAGE_FUNCS[m["provider"]](m, prompt, w, h, **extra), aspect), m["id"]
+            return to_jpeg(IMAGE_FUNCS[m["provider"]](m, prompt, w, h, **extra), aspect, size), m["id"]
         except Exception as e:
             print(f"[media] image {m['id']} failed: {str(e)[:200]}")
             errors.append(say(e))
@@ -681,7 +728,9 @@ def ffmpeg_path():
 
 
 def _run(cmd, timeout=600, cwd=None):
+    run_control.check()
     p = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=timeout, cwd=cwd)
+    run_control.check()
     if p.returncode != 0:
         raise MediaError("ffmpeg failed: " + p.stderr[-300:])
     return p
@@ -786,6 +835,9 @@ def slideshow_clips(image_paths, captions, seconds, aspect, folder):
     return clips
 
 
+VIDEO_MINUTES = 12               # the longest time for one video service, then the next one is tried
+
+
 def make_video(shots, seconds, aspect, choice, folder, image_paths=(), captions=(), log=print, keep_sound=False,
                scenes=None, lens=None, refs=(), subtitles=True, extra=""):
     """Makes ONE video of exactly `seconds` seconds from the shot descriptions.
@@ -804,6 +856,9 @@ def make_video(shots, seconds, aspect, choice, folder, image_paths=(), captions=
     for m in chain:
         if m["provider"] in dead:
             continue
+        run_control.check()
+        if errors and run_control.left() < 60:       # no time for one more service
+            break
         tmp = Path(tempfile.mkdtemp(prefix="clips_", dir=folder))
         try:
             if m["provider"] == "slideshow":
@@ -822,12 +877,12 @@ def make_video(shots, seconds, aspect, choice, folder, image_paths=(), captions=
                 clips = slideshow_clips(frames, caps, seconds, aspect, tmp)
             elif scenes and len(scenes) > 1:
                 import director
-                got = director.make_clips(m, VIDEO_FUNCS[m["provider"]], scenes, lens, aspect, tmp, refs, extra, log)
+                with run_control.limit(VIDEO_MINUTES):
+                    got = director.make_clips(m, VIDEO_FUNCS[m["provider"]], scenes, lens, aspect, tmp, refs, extra, log)
                 length = director.edit(got, scenes, lens, seconds, aspect, out, subtitles)
                 return out, m["id"], len(got), round(length, 1)
             else:
                 clips, have, i = [], 0.0, 0
-                one = refs and m["provider"] == "agnes" and not m.get("text_only")
                 max_clips = min(12, int(math.ceil(seconds / max(2, m["clip"] - 1))) + 2)
                 while have < seconds - 0.3 and len(clips) < max_clips:
                     left = seconds - have
@@ -835,8 +890,8 @@ def make_video(shots, seconds, aspect, choice, folder, image_paths=(), captions=
                     if i >= len(shots):
                         prompt += ", continuing the same scene from a different camera angle"
                     log(f"[media] {m['id']} clip {i + 1}: {prompt[:80]}")
-                    raw = VIDEO_FUNCS[m["provider"]](m, prompt, left, aspect,
-                                                      first_frame(prompt, "3:4" if aspect == "4:5" else aspect, refs) if one else None)
+                    with run_control.limit(VIDEO_MINUTES):
+                        raw = VIDEO_FUNCS[m["provider"]](m, prompt, left, aspect, opening(m, prompt, aspect, refs) if refs else None)
                     if not raw or len(raw) < 5000:
                         raise MediaError("the clip came back empty")
                     path = tmp / f"clip_{i + 1}.mp4"

@@ -4,6 +4,7 @@ import { useState } from "react";
 import { api } from "@/lib/api";
 import { newPostForm, useIdeas, type Kit } from "./ContentExtras";
 import { Dialog } from "./Dialog";
+import { Ticking } from "./MakingPost";
 import { PLACES, dayKey, goodTime } from "./PlanDialog";
 
 const Err = ({ text }: { text: string }) => (text ? <p role="alert" className="mt-3 rounded-lg bg-red-500/15 px-3 py-2 text-sm text-red-300">{text}</p> : null);
@@ -83,7 +84,7 @@ export function AiPlanDialog({ kit, onClose, onDone }: { kit: Kit | null; onClos
       <div className="flex flex-wrap gap-2">
         <input value={topic} onChange={(e) => setTopic(e.target.value)} placeholder="Topic (optional)" maxLength={300} className="sf-input h-10 min-w-48 flex-1" />
         <select aria-label="Days" value={count} onChange={(e) => setCount(Number(e.target.value))} className="sf-input h-10 w-auto">{[3, 5, 7, 10].map((n) => <option key={n} value={n}>{n} days</option>)}</select>
-        <button type="button" onClick={() => { setSkip([]); setWhen({}); find(topic, count); }} disabled={busy} className="sf-btn px-5 text-sm">{busy ? "Thinking…" : "Suggest a plan"}</button>
+        <button type="button" onClick={() => { setSkip([]); setWhen({}); find(topic, count); }} disabled={busy} className="sf-btn px-5 text-sm">{busy ? <>Thinking… <Ticking /></> : "Suggest a plan"}</button>
       </div>
       <div className="mt-3 max-h-80 space-y-2 overflow-y-auto">
         {ideas.map((i) => (

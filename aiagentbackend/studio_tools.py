@@ -19,6 +19,7 @@ import wave
 import httpx
 
 import media
+import run_control
 
 GOOGLE = "https://generativelanguage.googleapis.com/v1beta"
 FAL = "https://queue.fal.run/"
@@ -68,9 +69,9 @@ def _fal(endpoint: str, body: dict, minutes: int = 20) -> dict:
         status, result = str(job.get("status_url") or ""), str(job.get("response_url") or "")
         if not (status.startswith(FAL) and result.startswith(FAL)):      # the key goes only to fal.ai
             raise media.MediaError("fal.ai did not start the job.")
-        end = time.time() + minutes * 60
+        end = time.time() + min(minutes * 60, run_control.left())
         while time.time() < end:
-            time.sleep(3)
+            run_control.pause(3)
             s = c.get(status, headers=head)
             if s.status_code in (429, 500, 502, 503, 504):
                 continue
@@ -85,7 +86,7 @@ def _fal(endpoint: str, body: dict, minutes: int = 20) -> dict:
                 if out.status_code != 200:
                     raise media._http_error("fal", out)
                 return out.json()
-    raise media.MediaError(f"fal.ai took longer than {minutes} minutes.")
+    raise media.TooSlow("fal.ai took too long.")
 
 
 def _https(url: str) -> bytes:
@@ -160,7 +161,7 @@ def video_omni(m, prompt, seconds, aspect, look=""):
                 return r.content
             if state == "FAILED":
                 break
-            time.sleep(5)
+            run_control.pause(5)
     raise media.MediaError("Google did not finish the video.")
 
 
@@ -221,9 +222,9 @@ def _ace_own(words: str, length: int) -> bytes:
                                                  "audio_format": "mp3", "batch_size": 1})
         r.raise_for_status()
         task = (r.json().get("data") or {}).get("task_id")
-        end = time.time() + 900
+        end = time.time() + min(900, max(120, run_control.left()))
         while task and time.time() < end:
-            time.sleep(3)
+            run_control.pause(3)
             q = c.post(base + "/query_result", json={"task_id_list": [task]})
             q.raise_for_status()
             row = (q.json().get("data") or [{}])[0]

@@ -10,6 +10,7 @@ import {
 } from "lucide-react";
 import { BrandLogo, type Brand } from "@/components/BrandLogo";
 import { chosenAssets } from "@/components/MediaChooser";
+import { Ticking } from "@/components/MakingPost";
 import { api } from "@/lib/api";
 import { useQueryParam } from "@/lib/useQueryParam";
 
@@ -24,7 +25,7 @@ type Idea = {
 };
 type Research = {
   job_id: number; status: "none" | "running" | "ready" | "failed"; topic?: string | null; ideas: Idea[];
-  notes: Record<string, string>; chosen: string[]; error?: string | null;
+  notes: Record<string, string>; chosen: string[]; error?: string | null; elapsed?: number;
 };
 type Job = {
   id: number; status: string; instruction: string; seo_title: string | null; description: string | null;
@@ -70,7 +71,7 @@ export default function ViralContent() {
     setError("");
     try {
       await api(`/viral/${jobId}/start${refresh ? "?refresh=true" : ""}`, { method: "POST" });
-      setRes((r) => (r ? { ...r, status: "running", error: null } : r));
+      setRes((r) => (r ? { ...r, status: "running", error: null, elapsed: 0 } : r));
       if (refresh) setPicked([]);
     } catch (e) {
       setError((e as Error).message);
@@ -211,6 +212,7 @@ export default function ViralContent() {
                 <div className="flex items-center gap-3 py-8 text-sm text-violet-200/80">
                   <Loader2 className="h-5 w-5 animate-spin" />
                   The viral agent is checking the most viewed posts about your subject on YouTube, Instagram and X, and grouping the same idea across platforms. This takes about 20 to 60 seconds.
+                  <b className="text-base text-cyan-200"><Ticking base={res?.elapsed} /></b>
                 </div>
               )}
 

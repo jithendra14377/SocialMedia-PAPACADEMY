@@ -21,7 +21,7 @@ from psycopg.rows import dict_row
 from psycopg.types.json import Jsonb
 from psycopg_pool import ConnectionPool
 from pydantic import BaseModel
-from agent import IMAGE_MIME, PLATFORMS, USE_ATTACHED, brains, model_options, provider_name
+from agent import IMAGE_MIME, PLATFORMS, USE_ATTACHED, brains, model_options, provider_name, settle
 import media
 from media import IMAGE_BY_ID, VIDEO_BY_ID, media_model_options
 from content_types import CONTENT_TYPES
@@ -43,6 +43,8 @@ import planner
 import reports
 import soundbank
 import studio_tools
+import huggingface
+import run_control
 import worker
 from fastapi.responses import JSONResponse
 from settings_mail import email_password_changed, email_welcome, get_system
@@ -50,6 +52,7 @@ from settings_mail import email_password_changed, email_welcome, get_system
 BASE_DIR = Path(__file__).resolve().parent
 STORAGE_DIR = BASE_DIR / "storage"
 load_dotenv()
+huggingface.register()      # the Hugging Face models, with the ones named in .env
 DATABASE_URL = os.environ["DATABASE_URL"]
 SECRET = os.environ["JWT_SECRET"]
 COOKIE = "sf_token"
@@ -533,6 +536,9 @@ def server_integrations():
                   "status": "connected" if _set("CF_ACCOUNT_ID", "CF_API_TOKEN") else "not_connected",
                   "description": "Free images every day · FLUX", "env": ["CF_ACCOUNT_ID", "CF_API_TOKEN"],
                   "key_label": "Cloudflare API Token"})
+    items.append({"key": "huggingface", "name": "Hugging Face", "category": "ai", "status": "connected" if _set("HF_TOKEN") else "not_connected",
+                  "description": "Better picture and video models, paid with Hugging Face credits",
+                  "env": ["HF_TOKEN", "HF_IMAGE_MODEL", "HF_IMAGE_PROVIDER", "HF_VIDEO_MODEL", "HF_VIDEO_PROVIDER"], "key_label": "Hugging Face token"})
     items.append({"key": "agnes", "name": "Agnes AI", "category": "ai", "status": "connected" if _set("AGNES_API_KEY") else "not_connected",
                   "description": "Free real videos, and backup pictures", "env": ["AGNES_API_KEY"], "key_label": "Agnes AI API key"})
     items.append({"key": "postgres", "name": "PostgreSQL", "category": "storage", "status": "connected",
@@ -594,7 +600,7 @@ def agents_status(user=Depends(current_user)):
     return {
         "content": {"ready": bool(models), "detail": f"{len(models)} AI model{'s' if len(models) != 1 else ''} ready" if models else "No AI model key in .env"},
         "image": {"ready": bool(images), "detail": f"{images[0]['label']} ready" if images else "No image key in .env"},
-        "video": {"ready": bool(videos), "detail": f"{videos[0]['label']} ready" if videos else "No video key in .env (AGNES_API_KEY)"},
+        "video": {"ready": bool(videos), "detail": f"{videos[0]['label']} ready" if videos else "No video key in .env (AGNES_API_KEY or HF_TOKEN)"},
         "publisher": {"ready": n > 0, "detail": (f"{n} account{'s' if n != 1 else ''} connected" + ("" if live else " · test mode"))
                       if n else "Connect an account on Integrations"},
         "platforms": {p: p in have for p in PLATFORMS},
@@ -608,6 +614,7 @@ def get_job_or_404(job_id: int, user: dict):
             "SELECT id, owner_id, status, instruction, seo_title, description, hashtags, "
             "copy_by_platform, keywords, created_at, rejection_reason, admin_note, scheduled_at, scheduled_platform, selected_asset_ids, "
             "media_options, gen_state, pub_state, pub_after, first_publish_at, post_format, 'POST-' || (100000 + id) AS post_code, "
+            "EXTRACT(EPOCH FROM (CASE WHEN status='generating' THEN NOW() ELSE gen_finished_at END - created_at))::int AS elapsed, "
             "(SELECT adminid FROM users WHERE userid = owner_id) AS owner_admin FROM content_jobs WHERE id = %s",
             (job_id,),
         ).fetchone()
@@ -820,7 +827,8 @@ def list_jobs(user=Depends(current_user)):
     with pool.connection() as conn:
         rows = conn.execute(
             """
-            SELECT j.id, 'POST-' || (100000 + j.id) AS post_code, j.status, j.seo_title,
+            SELECT j.id, 'POST-' || (100000 + j.id) AS post_code, j.status, j.seo_title, j.gen_state,
+                   EXTRACT(EPOCH FROM (CASE WHEN j.status='generating' THEN NOW() ELSE j.gen_finished_at END - j.created_at))::int AS elapsed,
                    left(j.instruction, 100) AS instruction, j.created_at, j.scheduled_at, j.scheduled_platform,
                    j.updated_at, j.first_publish_at, j.pub_state, j.pub_after, j.rejection_reason, j.selected_asset_ids, j.content_type, j.post_format,
                    (SELECT string_agg(b.name, ', ' ORDER BY b.name) FROM brands b WHERE b.id = ANY(j.brand_ids)) AS business,
@@ -846,7 +854,9 @@ def read_job(job_id: int, user=Depends(current_user)):
     job = get_job_or_404(job_id, user)
     with pool.connection() as conn:
         steps = conn.execute(
-            "SELECT id, step_no, tool_name, status, output FROM job_steps WHERE job_id=%s ORDER BY step_no",
+            "SELECT id, step_no, tool_name, status, output, "
+            "EXTRACT(EPOCH FROM (CASE WHEN status='running' THEN NOW() ELSE finished_at END - created_at))::int AS seconds "
+            "FROM job_steps WHERE job_id=%s ORDER BY step_no",
             (job_id,),
         ).fetchall()
         raw = conn.execute(
@@ -859,7 +869,40 @@ def read_job(job_id: int, user=Depends(current_user)):
         assets.append({"id": a["id"], "kind": a["kind"], "missing": not (f.is_relative_to(root) and f.is_file())})
     with pool.connection() as conn:
         line = worker.place_in_line(conn, job_id) if job["gen_state"] == "queued" else 0
-    return {**job, "steps": steps, "assets": assets, "waiting_before": line, "needs_selection": _needs_choice(job, assets)}
+        usual = _usual_seconds(conn, job) if job["status"] == "generating" else None
+    return {**job, "usual_seconds": usual, "steps": steps, "assets": assets, "waiting_before": line, "needs_selection": _needs_choice(job, assets)}
+
+
+def _usual_seconds(conn, job: dict) -> int | None:
+    """How long the last posts of the same kind (with or without a video) took, so the user knows what to expect."""
+    video = str(bool((job["media_options"] or {}).get("video"))).lower()
+    row = conn.execute(
+        "SELECT COUNT(*) AS n, PERCENTILE_CONT(0.5) WITHIN GROUP (ORDER BY took) AS s FROM (SELECT EXTRACT(EPOCH FROM (gen_finished_at - gen_started_at)) AS took "
+        "FROM content_jobs WHERE gen_state='done' AND status <> 'failed' AND gen_finished_at > gen_started_at AND media_options->>'video'=%s "
+        "ORDER BY gen_finished_at DESC LIMIT 20) x", (video,)).fetchone()
+    return int(row["s"]) if row["n"] >= 3 else None
+
+
+@app.post("/api/jobs/{job_id}/cancel")
+def cancel_job(job_id: int, user=Depends(require_user)):
+    """Stops a post that waits in line or is being made. What is ready is kept as a draft, the credits of the rest come back."""
+    job = get_job_or_404(job_id, user)
+    if job["owner_id"] != user["id"]:
+        raise HTTPException(403, "Only the author can cancel this.")
+    with pool.connection() as conn:
+        row = conn.execute(
+            "UPDATE content_jobs SET gen_state='cancelled', gen_finished_at=NOW(), updated_at=NOW(), status=CASE WHEN seo_title IS NOT NULL AND EXISTS "
+            "(SELECT 1 FROM assets WHERE job_id=content_jobs.id AND provider <> 'upload') THEN 'draft' ELSE 'failed' END "
+            "WHERE id=%s AND status='generating' RETURNING status", (job_id,)).fetchone()
+        if not row:
+            raise HTTPException(409, "This post is already finished.")
+        conn.execute("UPDATE job_steps SET status='failed', finished_at=NOW(), output=%s WHERE job_id=%s AND status='running'",
+                     (Jsonb({"error": "Stopped by you."}), job_id))
+        audit(conn, user["id"], "job_cancelled", job_id)
+    run_control.stop(job_id)
+    settle(pool, job_id, failed=row["status"] == "failed")
+    worker.WAKE_GEN.set()
+    return {"ok": True, "status": row["status"]}
 
 
 def _needs_choice(job: dict, assets: list) -> bool:
@@ -1221,7 +1264,7 @@ def delete_job(job_id: int, user=Depends(current_user)):
             waiting = conn.execute("UPDATE content_jobs SET gen_state='done', status='failed' WHERE id=%s AND gen_state='queued' "
                                    "AND gen_attempts=0 RETURNING id", (job_id,)).fetchone()
             if not waiting:
-                raise HTTPException(409, "The agent is still working on this. Wait for it to finish.")
+                raise HTTPException(409, "The agent is still working on this. Press Cancel first.")
             daily.settle(conn, job_id, 0, 0, failed=True)
     root = STORAGE_DIR.resolve()
     with pool.connection() as conn:

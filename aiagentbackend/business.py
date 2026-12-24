@@ -107,6 +107,10 @@ def init(pool) -> None:
 
 def add_columns() -> None:
     """Runs at every start, right after the database is open."""
+    with POOL.connection() as conn:      # the same lines are in database/07 and 08; here an update needs no extra step
+        for table, col in (("content_jobs", "gen_finished_at"), ("job_steps", "finished_at")):
+            if not conn.execute("SELECT 1 FROM information_schema.columns WHERE table_name=%s AND column_name=%s", (table, col)).fetchone():
+                conn.execute(f"ALTER TABLE {table} ADD COLUMN IF NOT EXISTS {col} TIMESTAMPTZ")
     with POOL.connection() as conn:      # the same two lines are in database/07_business.sql; here an update needs no extra step
         have = {(r["table_name"], r["column_name"]) for r in conn.execute(
             "SELECT table_name, column_name FROM information_schema.columns WHERE column_name IN ('type_name','requested_type_name')").fetchall()}

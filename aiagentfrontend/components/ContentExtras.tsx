@@ -4,6 +4,7 @@ import { useCallback, useEffect, useState } from "react";
 import { CheckCircle2, Lightbulb, Sparkles } from "lucide-react";
 import { api } from "@/lib/api";
 import { postTypeLabel, type PostType } from "@/lib/postTypes";
+import { Ticking } from "./MakingPost";
 import { PostTypePicker } from "./PostTypePicker";
 
 export const TONES = ["Professional", "Friendly", "Playful", "Inspirational", "Bold", "Formal", "Warm"];
@@ -109,7 +110,7 @@ export function IdeasTab({ onUse }: { onUse: (i: Idea) => void }) {
       <p className="mb-4 text-sm text-violet-200/70">Ideas for your own business. Nothing is made until you choose one.</p>
       <form onSubmit={(e) => { e.preventDefault(); find(topic, 6); }} className="flex flex-wrap gap-2">
         <input value={topic} onChange={(e) => setTopic(e.target.value)} maxLength={300} placeholder="Topic (optional), for example: weekend offers" className="sf-input h-10 min-w-60 flex-1" />
-        <button disabled={busy} className="sf-btn flex items-center gap-2 px-5 text-sm"><Sparkles className="h-4 w-4" /> {busy ? "Thinking…" : ideas.length ? "Other ideas" : "Give me ideas"}</button>
+        <button disabled={busy} className="sf-btn flex items-center gap-2 px-5 text-sm"><Sparkles className="h-4 w-4" /> {busy ? <>Thinking… <Ticking /></> : ideas.length ? "Other ideas" : "Give me ideas"}</button>
       </form>
       <Bad text={err} />
       <div className="mt-4 grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
@@ -162,7 +163,7 @@ export function BulkTab({ kit, onMade }: { kit: Kit | null; onMade: () => void }
       <textarea value={text} onChange={(e) => setText(e.target.value)} rows={7} placeholder={"Our new villas in Kokapet\nOur site visit weekend\nHow we help with home loans"} className="sf-input w-full" />
       <div className="mt-3 max-w-2xl"><PostTypePicker label="Every line becomes a" value={format} onChange={setFormat} /></div>
       <div className="mt-3 flex flex-wrap items-center gap-2">
-        <button type="button" onClick={run} disabled={busy || !format || !lines.length || lines.length > 10} className="sf-btn px-6 py-2.5 text-sm">{busy ? "Sending…" : !format ? "Choose the type first" : `Make ${lines.length} post${lines.length === 1 ? "" : "s"} (${postTypeLabel(format)})`}</button>
+        <button type="button" onClick={run} disabled={busy || !format || !lines.length || lines.length > 10} className="sf-btn px-6 py-2.5 text-sm">{busy ? <>Sending… <Ticking /></> : !format ? "Choose the type first" : `Make ${lines.length} post${lines.length === 1 ? "" : "s"} (${postTypeLabel(format)})`}</button>
         {lines.length > 10 && <span className="text-sm text-amber-200">Use at most 10 lines at a time.</span>}
       </div>
       <ul className="mt-4 space-y-1.5 text-sm">

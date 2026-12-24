@@ -4,10 +4,11 @@ import { Check, Film, Image as ImageIcon, Lock, Sparkles } from "lucide-react";
 import { api } from "@/lib/api";
  
 export type MediaModel = { id: string; label: string; provider: string; note: string; ready: boolean };
-type Catalog = { image: MediaModel[]; video: MediaModel[]; limits: { images: number; seconds: number } };
+type Catalog = { image: MediaModel[]; video: MediaModel[]; limits: { images: number; seconds: number }; auto: { image: string; video: string } };
  
 const PROVIDER: Record<string, { letter: string; name: string; cls: string }> = {
   cloudflare: { letter: "CF", name: "Cloudflare", cls: "bg-orange-500/20 text-orange-300" },
+  huggingface: { letter: "HF", name: "Hugging Face", cls: "bg-yellow-500/20 text-yellow-200" },
   agnes: { letter: "A", name: "Agnes AI", cls: "bg-sky-500/20 text-sky-300" },
   slideshow: { letter: "▶", name: "On your PC", cls: "bg-slate-500/20 text-slate-200" },
 };
@@ -67,7 +68,7 @@ export function MediaModelPicker({ imageModel, videoModel, onImage, onVideo }: {
         <>
           <div className="grid max-h-72 grid-cols-1 gap-2 overflow-y-auto pr-1 sm:grid-cols-2">
             <Card m={null} active={value === "auto"} onPick={() => pick("auto")}
-              autoNote={tab === "image" ? "Cloudflare first, Agnes AI as backup. Both free" : "Agnes AI, free real video"} />
+              autoNote={cat.auto[tab] ? `${cat.auto[tab]} first, the others as backup` : "The best model that is ready"} />
             {list.map((m) => <Card key={m.id} m={m} active={value === m.id} onPick={() => pick(m.id)} />)}
           </div>
           <p className="mt-1.5 text-[11px] text-violet-200/55">

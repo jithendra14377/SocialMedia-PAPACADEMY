@@ -15,6 +15,7 @@ import subprocess
 from concurrent.futures import ThreadPoolExecutor
 
 import media
+import run_control
 
 CROSS = 0.3                     # seconds of cross-fade between two scenes
 MIN_SCENE = 2.0                 # a shorter scene cannot be understood
@@ -85,13 +86,11 @@ def make_clips(m, make, scenes, lens, aspect, folder, refs=(), extra="", log=pri
         jobs = [(_script(scenes, lens, g), sum(lens[i] for i in g), scenes[g[0]]["shot"], g) for g in _groups(lens, m["clip"])]
     else:
         jobs = [(s["shot"], lens[i], s["shot"], [i]) for i, s in enumerate(scenes)]
-    ratio = "3:4" if aspect == "4:5" else aspect
-    frames = m["provider"] == "agnes" and not m.get("text_only")
-    first = media.first_frame(jobs[0][2], ratio, refs) if frames else ""
+    first = media.opening(m, jobs[0][2], aspect, refs)
 
     def one(k):
         prompt, length, shot, ids = jobs[k]
-        still = first if k == 0 else (media.first_frame(shot, ratio, [first] if first else refs, same=bool(first)) if frames else "")
+        still = first if k == 0 else media.opening(m, shot, aspect, refs, before=first)
         error = None
         for attempt in range(2):
             try:
@@ -104,14 +103,16 @@ def make_clips(m, make, scenes, lens, aspect, folder, refs=(), extra="", log=pri
                 return path, length, ids
             except media.KeyProblem:
                 raise
+            except media.TooSlow as e:
+                return e
             except Exception as e:
                 error, still = e, ""        # the second try uses the words only
                 print(f"[director] scene {k + 1}, try {attempt + 1}: {str(e)[:200]}")
         return error
 
-    at_once = max(1, min(len(jobs), media.env_int("AGNES_VIDEO_SLOTS", 1) if m["provider"] == "agnes" else 3))
+    at_once = max(1, min(len(jobs), 3))
     with ThreadPoolExecutor(max_workers=at_once) as pool:
-        got = list(pool.map(one, range(len(jobs))))
+        got = list(pool.map(run_control.carry(one), range(len(jobs))))
     good = [g for g in got if isinstance(g, tuple)]
     if len(good) < math.ceil(len(jobs) * 0.6):
         raise next(g for g in got if not isinstance(g, tuple))

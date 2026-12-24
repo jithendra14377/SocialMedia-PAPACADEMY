@@ -15,6 +15,7 @@ import { ContentFrozen, useMyBusiness } from "@/components/ContentFrozen";
 import { BrandTab, BulkTab, IdeasTab, LANGS, TemplatesTab, TONES, kitLines, type Kit } from "@/components/ContentExtras";
 import { Credits, useCredits } from "@/components/Credits";
 import { MediaChooser, chosenAssets, type Asset } from "@/components/MediaChooser";
+import { CancelPost, MakingBar, OtherPosts, Ticking, clock } from "@/components/MakingPost";
 import { MediaPlan, type Plan } from "@/components/MediaPlan";
 import { PostTypePicker } from "@/components/PostTypePicker";
 import { SendAs, readyType } from "@/components/SendAs";
@@ -23,15 +24,15 @@ import { useRouter } from "next/navigation";
 import { MediaModelPicker } from "@/components/MediaModelPicker";
 import { VoiceButton } from "@/components/VoiceButton";
 
-type Step = { id: number; step_no: number; tool_name: string; status: "running" | "done" | "failed"; output: { error?: string; summary?: string; understood?: Record<string, string> } | null };
+type Step = { id: number; step_no: number; tool_name: string; status: "running" | "done" | "failed"; seconds: number | null; output: { error?: string; summary?: string; understood?: Record<string, string> } | null };
 type Job = {
   id: number; status: string; seo_title: string | null; description: string | null;
   hashtags: string[]; copy_by_platform: Record<string, string>;
   steps: Step[]; assets: Asset[]; post_code?: string; selected_asset_ids: number[]; needs_selection: boolean;
-  gen_state?: string | null; waiting_before?: number;
+  gen_state?: string | null; waiting_before?: number; elapsed: number | null; usual_seconds?: number | null;
   keywords?: string[]; post_format?: string | null;
 };
-type JobItem = { id: number; status: string; seo_title: string | null; instruction: string; created_at: string; thumb: number | null; images: number; has_video: boolean; aspect: string; results: { platform: string; status: string }[]; scheduled_platform: string | null; post_format: string | null };
+type JobItem = { id: number; status: string; seo_title: string | null; instruction: string; created_at: string; thumb: number | null; images: number; has_video: boolean; aspect: string; results: { platform: string; status: string }[]; scheduled_platform: string | null; post_format: string | null; gen_state: string | null; elapsed: number | null };
 type CType = { key: string; label: string; hint: string };
 type ModelOpt = { id: string; label: string };
 
@@ -65,7 +66,6 @@ const STEP_LABEL: Record<string, string> = {
   agent_error: "Agent error",
 };
 const STATUS_TEXT: Record<string, string> = {
-  generating: "The agent is working…",
   pending_approval: "Waiting for manager approval. Nothing has been posted.",
   draft: "Ready. Check it, then send it to the admin for approval. You can also do this later from the ⋯ menu.",
   approved: "Approved by the admin. The agent is posting it. Follow it in Pending Actions.",
@@ -84,6 +84,15 @@ const BADGE: Record<string, { label: string; cls: string }> = {
   partly_failed: { label: "Failed somewhere", cls: "bg-red-400/15 text-red-300" },
   draft: { label: "Draft", cls: "bg-slate-400/15 text-slate-300" },
 };
+const CANCELLED = { label: "Cancelled", cls: "bg-slate-400/15 text-slate-300" };
+const badgeOf = (j: { status: string; gen_state?: string | null }) => (j.status === "failed" && j.gen_state === "cancelled" ? CANCELLED : BADGE[j.status] ?? BADGE.draft);
+// Until the agent wrote a title: the user's own words, without the lines the screen adds
+const titleOf = (j: { seo_title: string | null; instruction: string }) => j.seo_title || j.instruction.split(/\s*Post type chosen on screen/)[0];
+function statusText(j: Job): string {
+  if (j.gen_state === "cancelled" && j.status === "failed") return "You stopped this post. The credits came back. Change your idea if you like, then press Generate Content again.";
+  if (j.gen_state === "cancelled" && j.status === "draft") return "You stopped this post. What was ready is kept here, and the credits for the rest came back.";
+  return STATUS_TEXT[j.status] ?? BADGE[j.status]?.label ?? j.status;
+}
 const ICON = { running: "⏳", done: "✅", failed: "❌" } as const;
 
 const OK_EXT = [".png", ".jpg", ".jpeg", ".webp", ".pdf", ".txt", ".md", ".csv"];
@@ -210,8 +219,23 @@ export default function ContentStudio() {
   useEffect(() => {
     api<CType[]>("/content-types").then(setTypes).catch(() => {});
     api<ModelOpt[]>("/models").then(setModels).catch(() => {});
-    loadJobs();
-  }, [loadJobs]);
+    // After a refresh the post that is still being made opens again by itself
+    const linked = new URLSearchParams(window.location.search).has("job");
+    api<JobItem[]>("/jobs").then((list) => {
+      setJobs(list);
+      const now = list.find((j) => j.status === "generating" && j.gen_state === "running") ?? list.find((j) => j.status === "generating");
+      if (now && !linked) { startedRef.current = now.id; setJobId((open) => open ?? now.id); }
+    }).catch(() => {});
+  }, []);
+
+  // While other posts are being made (Bulk Create, or a second one), the list is read again every 5 seconds
+  const others = jobs.filter((j) => j.status === "generating" && j.id !== jobId);
+  const anyOther = others.length > 0;
+  useEffect(() => {
+    if (!anyOther) return;
+    const t = setInterval(loadJobs, 5000);
+    return () => clearInterval(t);
+  }, [anyOther, loadJobs]);
 
   // Poll the job every 1.5 s while the agent is working
   useEffect(() => {
@@ -226,13 +250,17 @@ export default function ContentStudio() {
         setSendAs((old) => old || (isPostType(j.post_format) ? j.post_format : ""));
         if (j.status === "draft" && startedRef.current === jobId) {
           startedRef.current = null;
-          if (!j.needs_selection) setChoose(true);       // more than one result: the user picks first
+          if (!j.needs_selection && j.gen_state !== "cancelled") setChoose(true);       // more than one result: the user picks first
         }
         if (j.status !== "generating") { loadJobs(); reloadCredits(); return; }
       } catch (e) {
-        setError("Could not load the job: " + (e as Error).message);
+        if (stop) return;
+        setError("Could not load the post: " + (e as Error).message);
+        if ((e as { status?: number }).status === 404) return;
+        timer = setTimeout(tick, 5000);        // the server is away for a moment: go on by itself
         return;
       }
+      setError((old) => (old.startsWith("Could not load the post") ? "" : old));
       timer = setTimeout(tick, 1500);
     };
     tick();
@@ -403,7 +431,7 @@ export default function ContentStudio() {
       ) : (
         <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4 2xl:grid-cols-6">
                     {filtered.map((j) => {
-            const b = BADGE[j.status] ?? BADGE.draft;
+            const b = badgeOf(j);
             return (
               <div key={j.id} className="relative rounded-xl border border-violet-400/30 bg-white/5 transition hover:border-fuchsia-400/70">
                 <button type="button" onClick={() => openJob(j.id)} className="block w-full overflow-hidden rounded-xl text-left">
@@ -414,11 +442,11 @@ export default function ContentStudio() {
                     )}
                     {j.has_video && <Film className="absolute left-2 top-2 h-4 w-4 drop-shadow" />}
                     <div className="absolute inset-x-0 bottom-0 line-clamp-2 bg-gradient-to-t from-black/85 to-transparent p-2 text-xs font-semibold leading-tight">
-                      {j.seo_title || j.instruction}
+                      {titleOf(j)}
                     </div>
                   </div>
                   <div className="flex items-center justify-between px-2 py-1.5">
-                    <span className={`rounded-full px-2 py-0.5 text-[11px] ${b.cls}`}>{b.label}</span>
+                    <span className={`rounded-full px-2 py-0.5 text-[11px] ${b.cls}`}>{b.label}{j.status === "generating" && <> <Ticking base={j.elapsed} /></>}</span>
                     <span className="text-[10px] text-violet-200/50">
                       {new Date(j.created_at).toLocaleDateString("en-GB", { day: "numeric", month: "short" })}
                     </span>
@@ -470,6 +498,9 @@ export default function ContentStudio() {
         </p>
       )}
       <div className="mb-3"><Credits items={credits} /></div>
+
+      <OtherPosts posts={others.map((j) => ({ id: j.id, title: titleOf(j), elapsed: j.elapsed, queued: j.gen_state === "queued" }))}
+        onOpen={openJob} onDone={() => { loadJobs(); reloadCredits(); }} />
 
       <div className="sf-panel mb-3 flex flex-wrap gap-1 p-1.5">
         {TABS.map(({ key, label, Icon }) => (
@@ -600,12 +631,14 @@ export default function ContentStudio() {
               <div className="mt-3 grid grid-cols-[1fr_auto] gap-2">
                 <button type="button" onClick={start} disabled={working || !format || prompt.trim().length < 5}
                   className="sf-btn flex h-11 items-center justify-center gap-2 text-sm">
-                  <Sparkles className="h-4 w-4" /> {working ? "Agent is working…" : !format ? "Choose the type first" : "Generate Content"}
+                  <Sparkles className="h-4 w-4" /> {working ? <>Agent is working… <Ticking base={job?.elapsed} /></> : !format ? "Choose the type first" : "Generate Content"}
                 </button>
-                <button type="button" onClick={clearAll}
+                {job?.status === "generating" ? (
+                  <span className="flex items-center"><CancelPost jobId={job.id} onDone={() => { afterChange(); reloadCredits(); }} /></span>
+                ) : <button type="button" onClick={clearAll}
                   className="flex h-11 items-center gap-2 rounded-xl border border-violet-400/40 bg-white/5 px-5 text-sm hover:bg-white/10">
                   <RefreshCw className="h-4 w-4" /> Clear
-                </button>
+                </button>}
               </div>
             </section>
 
@@ -648,35 +681,38 @@ export default function ContentStudio() {
                   </div>
                 </div>
 
+                {job?.status === "generating" && (
+                  <MakingBar jobId={job.id} elapsed={job.elapsed} usual={job.usual_seconds} onDone={() => { afterChange(); reloadCredits(); }}
+                    waiting={job.gen_state !== "queued" ? "" : job.waiting_before ? `Your post is in the queue, ${job.waiting_before} before it.` : "Your post is in the queue. It starts in a moment."} />
+                )}
+
                 {!job && <p className="py-10 text-center text-sm text-violet-200/70">Nothing yet. Describe your idea, then press Generate Content.</p>}
 
                 {job && (
                   <>
                     <details open={job.status === "generating" || job.status === "failed"} className="mb-3 rounded-lg border border-violet-400/20 bg-white/5 p-3">
-                      <summary className="cursor-pointer text-sm font-semibold">Agent progress{job.post_code ? ` · Posting ID: ${job.post_code}` : ""}</summary>
+                      <summary className="cursor-pointer text-sm font-semibold">Agent progress{job.post_code ? ` · Posting ID: ${job.post_code}` : ""}{job.status !== "generating" && job.elapsed !== null ? ` · Took ${clock(job.elapsed)}` : ""}</summary>
                       <ul className="mt-2 space-y-2 text-sm">
                         {job.steps.map((s) => (
                           <li key={s.id}>
                             {ICON[s.status]} {STEP_LABEL[s.tool_name] ?? s.tool_name}
+                            {s.seconds !== null && (s.status === "running" || s.seconds > 0) && <span className="ml-2 text-xs text-violet-200/70"><Ticking base={s.seconds} running={s.status === "running"} /></span>}
                             {s.output?.error && <div className="ml-6 text-xs text-red-300">{s.output.error}</div>}
                             {s.output?.summary && <div className="ml-6 text-xs text-cyan-200/80">{s.output.summary}</div>}
                           </li>
                         ))}
                       </ul>
                     </details>
-                    {job.status === "generating" && job.gen_state === "queued" && (
-                      <p className="mb-3 rounded-lg bg-cyan-400/10 px-3 py-2 text-sm text-cyan-200">
-                        Your post is in the queue. {job.waiting_before ? `${job.waiting_before} post${job.waiting_before === 1 ? " is" : "s are"} before it.` : "It starts in a moment."}
-                      </p>
-                    )}
                     {understood && (
                       <p className="mb-3 rounded-lg border border-violet-400/20 bg-white/5 px-3 py-2 text-xs text-violet-100/90">
                         <b>What the agent understood:</b> {Object.entries(understood).map(([k, v]) => `${k}: ${v}`).join(" · ")}
                       </p>
                     )}
-                    <p className={`mb-3 rounded-lg px-3 py-2 text-sm ${job.status === "failed" ? "bg-red-500/15 text-red-300" : "bg-amber-400/10 text-amber-300"}`}>
-                      {STATUS_TEXT[job.status] ?? (BADGE[job.status]?.label ?? job.status)}
-                    </p>
+                    {job.status !== "generating" && (
+                      <p className={`mb-3 rounded-lg px-3 py-2 text-sm ${job.status === "failed" && job.gen_state !== "cancelled" ? "bg-red-500/15 text-red-300" : "bg-amber-400/10 text-amber-300"}`}>
+                        {statusText(job)}
+                      </p>
+                    )}
 
                     <div className="mb-3 flex flex-wrap gap-1 rounded-xl border border-violet-400/25 bg-white/5 p-1 text-xs">
                       {([["preview", "Post Preview"], ["caption", "Caption"], ["hashtags", "Hashtags"], ["variations", "Platform Variations"]] as const).map(([k, l]) => (

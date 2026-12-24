@@ -4,6 +4,7 @@ import { useState } from "react";
 import { Film } from "lucide-react";
 import { api } from "@/lib/api";
 import { typesFor, type PostType } from "@/lib/postTypes";
+import { Ticking } from "./MakingPost";
 import type { Asset } from "./MediaChooser";
 import { PostTypePicker } from "./PostTypePicker";
 
@@ -44,7 +45,7 @@ export function SendAs({ jobId, chosen, value: picked, onChange, onReel }: {
         <div className="mt-3 rounded-lg border border-cyan-300/40 bg-cyan-400/5 p-3 text-sm">
           <p>The app makes a vertical video from your {images} picture{images === 1 ? "" : "s"}, with movement and music. You see it before you send it.</p>
           <button type="button" onClick={make} disabled={busy} className="sf-btn mt-2 inline-flex items-center gap-2 px-4 py-2 text-sm">
-            <Film className="h-4 w-4" /> {busy ? "Making the video…" : "Make the video from my pictures"}
+            <Film className="h-4 w-4" /> {busy ? <>Making the video… <Ticking /></> : "Make the video from my pictures"}
           </button>
         </div>
       )}

@@ -20,7 +20,8 @@ import psycopg
 
 import business
 import daily
-from agent import run_agent
+import run_control
+from agent import fail_job, run_agent, settle
 from publisher import NAMES, notify, post_code, publish_job
 from settings_mail import email_day_summary, get_system, get_workspace, smtp_ready
 
@@ -54,7 +55,7 @@ def now_local() -> datetime:
 
 # ---------------- putting work in the queues ----------------
 def queue_generation(conn, job_id: int) -> None:
-    conn.execute("UPDATE content_jobs SET gen_state='queued', gen_queued_at=NOW(), gen_attempts=0 WHERE id=%s", (job_id,))
+    conn.execute("UPDATE content_jobs SET gen_state='queued', gen_queued_at=NOW(), gen_finished_at=NULL, gen_attempts=0 WHERE id=%s", (job_id,))
 
 
 def queue_publish(conn, job_id: int, after: datetime | None = None) -> None:
@@ -80,6 +81,27 @@ def _claim_generation():
             " ORDER BY j.gen_queued_at LIMIT 1 FOR UPDATE SKIP LOCKED) RETURNING id", ()).fetchone()
 
 
+def _make(job_id: int) -> None:
+    """Makes one post. Ends at once when the user cancels it: a request that is still open is left alone and its answer thrown away."""
+    work = run_control.start(job_id, run_agent, POOL, job_id)
+    latest = time.monotonic() + (run_control.minutes() + 15) * 60       # after the time limit only the editing and saving is left
+    while work.is_alive():
+        work.join(1)
+        try:
+            with POOL.connection() as conn:
+                row = conn.execute("SELECT gen_state FROM content_jobs WHERE id=%s", (job_id,)).fetchone()
+        except Exception:
+            continue                      # the database is away for a moment
+        if not row or row["gen_state"] != "running":
+            run_control.stop(job_id)
+            return
+        if time.monotonic() > latest:
+            run_control.stop(job_id)
+            fail_job(POOL, job_id, "This took too long, so it was stopped. Please run it again.")
+            settle(POOL, job_id, failed=True)
+            return
+
+
 def _generation_loop():
     while not STOP.is_set():
         job = None
@@ -90,7 +112,7 @@ def _generation_loop():
                 WAKE_GEN.clear()
                 continue
             ACTIVE.add(job["id"])
-            run_agent(POOL, job["id"])
+            _make(job["id"])
         except Exception as e:
             print(f"[worker] making a post failed: {type(e).__name__}: {e}")
             STOP.wait(3)
@@ -99,7 +121,7 @@ def _generation_loop():
                 ACTIVE.discard(job["id"])
                 try:
                     with POOL.connection() as conn:
-                        conn.execute("UPDATE content_jobs SET gen_state='done' WHERE id=%s", (job["id"],))
+                        conn.execute("UPDATE content_jobs SET gen_state='done' WHERE id=%s AND gen_state='running'", (job["id"],))
                 except Exception as e:
                     print(f"[worker] could not close post {job['id']}: {e}")
                 WAKE_GEN.set()
@@ -265,7 +287,7 @@ def recover() -> None:
                      "WHERE status='running' AND job_id IN (SELECT id FROM content_jobs WHERE gen_state='running' AND NOT (id = ANY(%s)))", (mine,))
         conn.execute("UPDATE content_jobs SET gen_state='queued' WHERE status='generating' AND gen_state='running' "
                      "AND gen_attempts < 2 AND NOT (id = ANY(%s))", (mine,))
-        dead = conn.execute("UPDATE content_jobs SET gen_state='done', status='failed', updated_at=NOW() WHERE status='generating' "
+        dead = conn.execute("UPDATE content_jobs SET gen_state='done', status='failed', gen_finished_at=NOW(), updated_at=NOW() WHERE status='generating' "
                             "AND NOT (id = ANY(%s)) AND (gen_state IS NULL OR gen_state IN ('running','done')) "
                             "AND updated_at < NOW() - INTERVAL '1 minute' RETURNING id", (mine,)).fetchall()
         for d in dead:
@@ -280,7 +302,6 @@ def recover() -> None:
                      "AND first_publish_at IS NULL AND NOT (id = ANY(%s))", (mine,))
         conn.execute("UPDATE content_jobs SET pub_state='done' WHERE pub_state='running' AND NOT (id = ANY(%s))", (mine,))
     for d in dead:
-        from agent import settle
         settle(POOL, d["id"], failed=True)
 
 

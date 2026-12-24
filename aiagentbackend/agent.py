@@ -10,7 +10,7 @@ How a job runs:
      (Agnes AI first, Cloudflare as the backup for pictures). A video is filmed scene by scene and edited
      with voice-over, words on screen and music (director.py), then the post is submitted.
 """
-import base64, html as htmllib, ipaddress, json, math, os, re, socket, time
+import base64, html as htmllib, ipaddress, json, math, os, re, socket
 import urllib.error, urllib.request
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -23,6 +23,7 @@ from psycopg.types.json import Jsonb
 
 import director
 import media
+import run_control
 import studio_tools
 from content_types import CONTENT_TYPES
 
@@ -207,6 +208,7 @@ def chat(state, messages):
     for b, m in options:
         c = OpenAI(api_key=b["key"], base_url=b["url"], timeout=40.0, max_retries=0)
         for attempt in range(3):
+            run_control.check()
             try:
                 resp = c.chat.completions.create(model=m, messages=messages, tools=TOOLS)
                 state["current"] = (b, m)
@@ -218,7 +220,7 @@ def chat(state, messages):
             except RETRY as e:
                 last = e
                 print(f"[agent] {m} attempt {attempt + 1}: {type(e).__name__}")
-                time.sleep(3 * (attempt + 1))
+                run_control.pause(3 * (attempt + 1))
     raise last
 
 
@@ -395,18 +397,21 @@ def style_suffix(content_type):
 
 # ---------------- step logging ----------------
 def log_step(pool, job_id, name, args=None, status="running", output=None):
+    run_control.check()
     with pool.connection() as conn:
         return conn.execute(
-            "INSERT INTO job_steps (job_id, step_no, tool_name, input, status, output) "
-            "VALUES (%s, (SELECT COALESCE(MAX(step_no),0)+1 FROM job_steps WHERE job_id=%s), %s, %s, %s, %s) RETURNING id",
+            "INSERT INTO job_steps (job_id, step_no, tool_name, input, status, output, finished_at) "
+            "VALUES (%s, (SELECT COALESCE(MAX(step_no),0)+1 FROM job_steps WHERE job_id=%s), %s, %s, %s, %s, "
+            "CASE WHEN %s THEN NULL ELSE NOW() END) RETURNING id",
             (job_id, job_id, name, Jsonb(args) if args is not None else None, status,
-             Jsonb(output) if output is not None else None),
+             Jsonb(output) if output is not None else None, status == "running"),
         ).fetchone()["id"]
 
 
 def finish_step(pool, step_id, result):
+    run_control.check()
     with pool.connection() as conn:
-        conn.execute("UPDATE job_steps SET status=%s, output=%s WHERE id=%s",
+        conn.execute("UPDATE job_steps SET status=%s, output=%s, finished_at=NOW() WHERE id=%s",
                      ("failed" if "error" in result else "done", Jsonb(result), step_id))
 
 
@@ -438,6 +443,7 @@ def counts(pool, job_id):
 
 
 def add_asset(pool, job_id, kind, path, provider):
+    run_control.check()
     rel = str(path.relative_to(STORAGE_DIR)).replace("\\", "/")
     with pool.connection() as conn:
         return conn.execute(
@@ -486,7 +492,7 @@ def tool_create_media(pool, job_id, a):
             return media.make_image(p["prompt"].strip()[:900] + style, aspect, image_choice, refs=refs)
 
         with ThreadPoolExecutor(max_workers=3) as pool_x:
-            results = list(pool_x.map(lambda p: _safe(one, p), todo))
+            results = list(pool_x.map(run_control.carry(lambda p: _safe(one, p)), todo))
         folder = STORAGE_DIR / f"job_{job_id}"
         folder.mkdir(parents=True, exist_ok=True)
         for step_id, (res, err) in zip(steps, results):
@@ -509,6 +515,8 @@ def tool_create_media(pool, job_id, a):
     if plan.get("video") and not have_videos:
         if video_tries >= 2:
             video_note = "failed twice before, skipped"
+        elif video_tries and run_control.left() < 120:
+            video_note = "failed before, and there is no time for a second try"
         else:
             seconds = int(plan.get("seconds") or media.default_seconds())
             if not shots:
@@ -610,7 +618,7 @@ def tool_submit(pool, job_id, a):
     if images == 0 and videos == 0:
         return {"error": "Call create_media first."}
     with pool.connection() as conn:
-        conn.execute("UPDATE content_jobs SET status='draft', updated_at=NOW() WHERE id=%s", (job_id,))
+        conn.execute("UPDATE content_jobs SET status='draft', gen_finished_at=NOW(), updated_at=NOW() WHERE id=%s AND status='generating'", (job_id,))
         conn.execute(
             "INSERT INTO audit_log (actor_id, action, job_id, detail) VALUES (NULL,'draft_ready',%s,%s)",
             (job_id, Jsonb({"summary": str(a.get("summary", ""))[:500]})),
@@ -655,7 +663,7 @@ def settle(pool, job_id, failed=False):
 def fail_job(pool, job_id, message):
     log_step(pool, job_id, "agent_error", status="failed", output={"error": message})
     with pool.connection() as conn:
-        conn.execute("UPDATE content_jobs SET status='failed', updated_at=NOW() WHERE id=%s AND status='generating'", (job_id,))
+        conn.execute("UPDATE content_jobs SET status='failed', gen_finished_at=NOW(), updated_at=NOW() WHERE id=%s AND status='generating'", (job_id,))
 
 
 # ---------------- the user's attached pictures ----------------
@@ -835,4 +843,6 @@ def run_agent(pool, job_id):
         print(f"[agent] job {job_id} crashed: {e!r}")
         fail_job(pool, job_id, f"{type(e).__name__}: {str(e)[:200]}")
     finally:
-        settle(pool, job_id, failed=job_row(pool, job_id)["status"] == "failed")
+        row = job_row(pool, job_id)              # None = stopped and deleted meanwhile
+        if row:
+            settle(pool, job_id, failed=row["status"] == "failed")
