@@ -16,7 +16,7 @@ import { BrandTab, BulkTab, IdeasTab, LANGS, TemplatesTab, TONES, kitLines, type
 import { Credits, useCredits } from "@/components/Credits";
 import { MediaChooser, chosenAssets, type Asset } from "@/components/MediaChooser";
 import { CancelPost, MakingBar, OtherPosts, Ticking, clock } from "@/components/MakingPost";
-import { MediaPlan, type Plan } from "@/components/MediaPlan";
+import { MediaPlan, needsVoiceLanguage, type Plan } from "@/components/MediaPlan";
 import { PostTypePicker } from "@/components/PostTypePicker";
 import { SendAs, readyType } from "@/components/SendAs";
 import { isPostType, postTypeLabel, type PostType } from "@/lib/postTypes";
@@ -625,13 +625,13 @@ export default function ContentStudio() {
                   <button type="button" onClick={() => setTemplate(null)} className="underline">Remove</button>
                 </p>
               )}
-              <MediaPlan prompt={prompt} format={format} plan={plan} onPlan={setPlan} />
+              <MediaPlan prompt={prompt} format={format} contentType={ctype} plan={plan} onPlan={setPlan} />
               {error && <p role="alert" className="mt-3 rounded-lg bg-red-500/15 px-3 py-2 text-sm text-red-300">{error}</p>}
 
               <div className="mt-3 grid grid-cols-[1fr_auto] gap-2">
-                <button type="button" onClick={start} disabled={working || !format || prompt.trim().length < 5}
+                <button type="button" onClick={start} disabled={working || !format || prompt.trim().length < 5 || needsVoiceLanguage(plan)}
                   className="sf-btn flex h-11 items-center justify-center gap-2 text-sm">
-                  <Sparkles className="h-4 w-4" /> {working ? <>Agent is working… <Ticking base={job?.elapsed} /></> : !format ? "Choose the type first" : "Generate Content"}
+                  <Sparkles className="h-4 w-4" /> {working ? <>Agent is working… <Ticking base={job?.elapsed} /></> : !format ? "Choose the type first" : needsVoiceLanguage(plan) ? "Choose the voice language" : "Generate Content"}
                 </button>
                 {job?.status === "generating" ? (
                   <span className="flex items-center"><CancelPost jobId={job.id} onDone={() => { afterChange(); reloadCredits(); }} /></span>
@@ -657,7 +657,7 @@ export default function ContentStudio() {
                         <Flame className="h-3.5 w-3.5 text-orange-300" /> Viral ideas
                       </button>
                     )}
-                    <button type="button" onClick={start} disabled={working || !format || prompt.trim().length < 5} title="Runs the idea on the left again"
+                    <button type="button" onClick={start} disabled={working || !format || prompt.trim().length < 5 || needsVoiceLanguage(plan)} title="Runs the idea on the left again"
                       className="flex items-center gap-1.5 rounded-lg border border-violet-400/40 bg-white/5 px-3 py-1.5 hover:bg-white/10 disabled:opacity-50">
                       <RefreshCw className="h-3.5 w-3.5" /> Regenerate
                     </button>

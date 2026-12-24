@@ -15,20 +15,23 @@ import subprocess
 from concurrent.futures import ThreadPoolExecutor
 
 import media
+import real_look
 import run_control
 
 CROSS = 0.3                     # seconds of cross-fade between two scenes
 MIN_SCENE = 2.0                 # a shorter scene cannot be understood
-WORDS_PER_SECOND = 2.1          # calm speaking speed
+WORDS_PER_SECOND = 2.1          # calm speaking speed in English and Hindi
+LONG_WORDS = {"te": 1.5, "ta": 1.5, "kn": 1.5}     # these languages have longer words
 
 
-def scene_count(seconds: float) -> int:
-    """About one new scene every 3.5 seconds, like most reels: 10 s = 3 scenes, 15 s = 4, 30 s = 8."""
-    return max(1, min(8, round(seconds / 3.5)))
+def scene_count(seconds: float, every: float = 0) -> int:
+    """About one new scene every 3.5 seconds, like most reels: 10 s = 3 scenes, 15 s = 4, 30 s = 8.
+    every: the pace of a famous post that the user wants to use (seconds between two cuts)."""
+    return max(1, min(8, round(seconds / (max(MIN_SCENE, min(6.0, every)) if every else 3.5))))
 
 
-def max_words(seconds: float) -> int:
-    return max(6, int((seconds - 0.8) * WORDS_PER_SECOND))
+def max_words(seconds: float, lang: str = "") -> int:
+    return max(5, int((seconds - 0.8) * LONG_WORDS.get(lang, WORDS_PER_SECOND)))
 
 
 def clean_scenes(raw, shots, look="") -> list[dict]:
@@ -36,9 +39,13 @@ def clean_scenes(raw, shots, look="") -> list[dict]:
     out = []
     for s in raw or []:
         if isinstance(s, dict) and str(s.get("shot") or "").strip():
-            out.append({k: " ".join(str(s.get(k) or "").split()) for k in ("shot", "text", "say")})
+            out.append({k: " ".join(str(s.get(k) or "").split()) for k in ("shot", "text", "say", "find")})
     if not out:
-        out = [{"shot": s, "text": "", "say": ""} for s in shots]
+        out = [{"shot": s, "text": "", "say": "", "find": ""} for s in shots]
+    if not real_look.DRAWN.get():
+        for s in out:
+            s["shot"] = real_look.clean(s["shot"])
+        look = real_look.clean(str(look or ""))
     look = " ".join(str(look or "").split())[:300]
     for s in out:
         s["shot"] = (s["shot"][:900] + (f" Same in every scene: {look}" if look else "")).strip()
@@ -71,21 +78,42 @@ def _groups(lens, longest):
     return out + [now]
 
 
+def _split(lens, parts, longest):
+    """The scenes in order, in about equally long parts, each short enough for one clip."""
+    total = sum(lens)
+    for k in range(min(parts, len(lens)), len(lens) + 1):
+        out, t = [[] for _ in range(k)], 0.0
+        for i, x in enumerate(lens):
+            out[min(k - 1, int((t + x / 2) / (total / k)))].append(i)
+            t += x
+        out = [g for g in out if g]
+        if all(sum(lens[i] for i in g) + CROSS <= longest for g in out):
+            return out
+    return [[i] for i in range(len(lens))]
+
+
 def _script(scenes, lens, ids):
-    """[0-3s] ... [3-6s] ...  Google and Seedance read these times and cut between the shots themselves."""
+    """[0-3s] ... [3-6s] ...  The video models read these times and cut between the shots themselves."""
     t, lines = 0.0, []
     for i in ids:
         lines.append(f"[{t:.0f}-{t + lens[i]:.0f}s] {scenes[i]['shot']}")
         t += lens[i]
-    return "A professionally edited video with clean cuts between these shots. " + "\n".join(lines)
+    return ("" if real_look.DRAWN.get() else "Real live-action footage. ") + "A video with hard, clean cuts between these shots. " + "\n".join(lines)
 
 
 def make_clips(m, make, scenes, lens, aspect, folder, refs=(), extra="", log=print):
     """[(file, length)] in story order. One scene that fails twice is left out, as long as most of the story is there."""
-    if m.get("multi"):
-        jobs = [(_script(scenes, lens, g), sum(lens[i] for i in g), scenes[g[0]]["shot"], g) for g in _groups(lens, m["clip"])]
+    # The time of a service grows with the length and the number of its clips, so the script is cut into few parts that are filmed side by side
+    total = sum(lens)
+    if m["provider"] == "huggingface" and m.get("multi") and total >= 9:
+        groups = _split(lens, 2, m["clip"])
+    elif m.get("multi"):
+        groups = _groups(lens, m["clip"])
+    elif m["provider"] == "agnes":                       # its free line starts about one clip a minute
+        groups = _split(lens, 2 if total <= 15 else 3 if total <= 30 else 4, m["clip"])
     else:
-        jobs = [(s["shot"], lens[i], s["shot"], [i]) for i, s in enumerate(scenes)]
+        groups = [[i] for i in range(len(scenes))]
+    jobs = [(_script(scenes, lens, g) if len(g) > 1 else scenes[g[0]]["shot"], sum(lens[i] for i in g), scenes[g[0]]["shot"], g) for g in groups]
     first = media.opening(m, jobs[0][2], aspect, refs)
 
     def one(k):
@@ -154,13 +182,13 @@ def can_caption() -> bool:
 
 
 # ---------------- the edit ----------------
-def edit(clips, scenes, lens, seconds, aspect, out, captions=True):
+def edit(clips, scenes, lens, seconds, aspect, out, captions=True, own_sound=True):
     """Joins the clips into one video of exactly `seconds` seconds."""
     W, H = media.VIDEO_SIZE.get(aspect, (1080, 1080))
     n, out = len(clips), out.resolve()
     scale = seconds / sum(c[1] for c in clips)             # more than 1 only when a scene was left out
     takes = [c[1] * scale for c in clips]
-    cross = min(CROSS, min(takes) / 3) if n > 1 else 0
+    cross = min(CROSS if real_look.DRAWN.get() else 0.1, min(takes) / 3) if n > 1 else 0       # filmed reels cut hard
     cmd, parts = [media.ffmpeg_path(), "-y", "-hide_banner"], []
     for i, (path, _, _) in enumerate(clips):
         cmd += ["-i", str(path.resolve())]
@@ -168,16 +196,15 @@ def edit(clips, scenes, lens, seconds, aspect, out, captions=True):
         # a clip that is a little too short is slowed down a little; the last picture is held only for what is still missing
         slow = min(1.35, max(1.0, need / max(0.1, have)))
         parts.append(f"[{i}:v]setpts={slow:.4f}*(PTS-STARTPTS),scale={W}:{H}:force_original_aspect_ratio=increase,crop={W}:{H},fps=25,"
-                     f"eq=contrast=1.03:saturation=1.05,setsar=1,format=yuv420p,tpad=stop_mode=clone:stop_duration=30,"
+                     f"setsar=1,format=yuv420p,tpad=stop_mode=clone:stop_duration=30,"
                      f"trim=0:{need:.3f},setpts=PTS-STARTPTS,settb=AVTB[v{i}]")
-        sound = f"[{i}:a]atempo={1 / slow:.4f},aformat=sample_fmts=fltp:sample_rates=44100:channel_layouts=stereo,apad," if media.has_sound(path) \
+        sound = f"[{i}:a]atempo={1 / slow:.4f},aformat=sample_fmts=fltp:sample_rates=44100:channel_layouts=stereo,apad," if own_sound and media.has_sound(path) \
             else "anullsrc=channel_layout=stereo:sample_rate=44100,"
         parts.append(f"{sound}atrim=0:{need:.3f},asetpts=PTS-STARTPTS[a{i}]")
     v, a, at = "v0", "a0", 0.0
     for i in range(1, n):
         at += takes[i - 1]
-        kind = "fade" if i % 2 else "smoothleft"
-        parts.append(f"[{v}][v{i}]xfade=transition={kind}:duration={cross:.3f}:offset={at:.3f}[x{i}]")
+        parts.append(f"[{v}][v{i}]xfade=transition=fade:duration={cross:.3f}:offset={at:.3f}[x{i}]")
         parts.append(f"[{a}][a{i}]acrossfade=d={cross:.3f}[y{i}]")
         v, a = f"x{i}", f"y{i}"
     last = f"fade=t=out:st={max(0, seconds - 0.4):.2f}:d=0.4"

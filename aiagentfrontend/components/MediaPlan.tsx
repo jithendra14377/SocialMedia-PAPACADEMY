@@ -7,8 +7,8 @@ import { api } from "@/lib/api";
 import { MusicPicker } from "@/components/MusicPicker";
 import type { PostType } from "@/lib/postTypes";
 
-export type Plan = { images: number; video: boolean; seconds: number; aspect: string; sound: boolean; track: string; voice: boolean; captions: boolean; style: "scenes" | "single"; edited: boolean };
-type Reply = Omit<Plan, "edited" | "track"> & { notes: string[]; video_ready: boolean; image_ready: boolean; voice_ready: boolean; max_images: number; max_seconds: number; min_seconds: number };
+export type Plan = { images: number; video: boolean; seconds: number; aspect: string; sound: boolean; track: string; voice: boolean; voice_lang: string; captions: boolean; style: "scenes" | "single"; edited: boolean };
+type Reply = Omit<Plan, "edited" | "track" | "voice_lang"> & { notes: string[]; video_ready: boolean; image_ready: boolean; voice_ready: boolean; voice_langs: { key: string; label: string }[]; max_images: number; max_seconds: number; min_seconds: number };
 
 const SHAPES = [["1:1", "Square"], ["4:5", "Portrait 4:5"], ["9:16", "Vertical 9:16"], ["16:9", "Wide 16:9"]] as const;
 
@@ -19,9 +19,13 @@ export function planText(p: { images: number; video: boolean; seconds: number })
   return parts.join(" and ") || "nothing yet";
 }
 
-export function MediaPlan({ prompt, format, plan, onPlan }: { prompt: string; format: PostType | ""; plan: Plan | null; onPlan: (p: Plan | null) => void }) {
+/** The voice language is the user's own choice: a video with a voice cannot start without it. */
+export const needsVoiceLanguage = (p: Plan | null) => !!p && p.video && p.sound && p.voice && !p.voice_lang;
+
+export function MediaPlan({ prompt, format, contentType, plan, onPlan }: { prompt: string; format: PostType | ""; contentType: string; plan: Plan | null; onPlan: (p: Plan | null) => void }) {
   const [info, setInfo] = useState<Reply | null>(null);
   const track = useRef("");       // the picked music stays when the words change
+  const spoken = useRef("");      // and so does the voice language
   const set = useRef(onPlan);
   useEffect(() => { set.current = onPlan; }, [onPlan]);
 
@@ -35,7 +39,7 @@ export function MediaPlan({ prompt, format, plan, onPlan }: { prompt: string; fo
           if (!live) return;
           setInfo(r);
           set.current({ images: r.images, video: r.video, seconds: r.seconds || 10, aspect: r.aspect, sound: r.sound, track: track.current,
-            voice: r.voice, captions: r.captions, style: r.style, edited: false });
+            voice: r.voice && r.voice_ready, voice_lang: spoken.current, captions: r.captions, style: r.style, edited: false });
         })
         .catch(() => {});
     }, 350);
@@ -81,7 +85,17 @@ export function MediaPlan({ prompt, format, plan, onPlan }: { prompt: string; fo
                 <input type="checkbox" checked={plan.voice} onChange={(e) => change({ voice: e.target.checked })} className="h-4 w-4 accent-cyan-400" />
               </label>
             )}
-            {plan.sound && <MusicPicker value={plan.track} onChange={(id) => { track.current = id; onPlan({ ...plan, track: id }); }} />}
+            {plan.sound && info.voice_ready && plan.voice && (
+              <div role="radiogroup" aria-label="Voice language" className="flex w-full flex-wrap items-center gap-2">
+                <span>Voice language <span className="text-red-300">*</span></span>
+                {info.voice_langs.map((l) => (
+                  <button key={l.key} type="button" role="radio" aria-checked={plan.voice_lang === l.key} onClick={() => { spoken.current = l.key; onPlan({ ...plan, voice_lang: l.key }); }}
+                    className={`rounded-full border px-3 py-1 text-xs ${plan.voice_lang === l.key ? "border-fuchsia-400 bg-fuchsia-500/25 font-semibold" : "border-violet-400/40 bg-white/5 hover:bg-white/10"}`}>{l.label}</button>
+                ))}
+                {!plan.voice_lang && <span className="text-xs text-amber-200">Choose the language the voice speaks.</span>}
+              </div>
+            )}
+            {plan.sound && <MusicPicker value={plan.track} contentType={contentType} prompt={prompt} onChange={(id) => { track.current = id; onPlan({ ...plan, track: id }); }} />}
           </>
         )}
         {format !== "reel" && format !== "short" && <label className="flex items-center gap-2">Shape
@@ -91,6 +105,7 @@ export function MediaPlan({ prompt, format, plan, onPlan }: { prompt: string; fo
         </label>}
       </div>
       {format === "image" && plan.images > 1 && <p className="mt-2 text-xs text-violet-200/80">You get {plan.images} pictures to choose from. One goes out.</p>}
+      {movie && <p className="mt-2 text-xs text-violet-200/80">The post is ready in at most 7 minutes. The voice, the pictures and the video are made at the same time.</p>}
       {movie && plan.style === "scenes" && <p className="mt-2 text-xs text-violet-200/80">The agent writes a script, films each scene, then edits them together. For your own script, write one line for each scene.</p>}
       {info.notes.map((n) => <p key={n} className="mt-2 text-xs text-amber-200">{n}</p>)}
       {plan.video && !info.video_ready && <p className="mt-2 text-xs text-amber-200">Real AI videos are not switched on yet. The owner has to add a video key first.</p>}

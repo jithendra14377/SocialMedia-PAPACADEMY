@@ -10,7 +10,7 @@ How a job runs:
      (Agnes AI first, Cloudflare as the backup for pictures). A video is filmed scene by scene and edited
      with voice-over, words on screen and music (director.py), then the post is submitted.
 """
-import base64, html as htmllib, ipaddress, json, math, os, re, socket
+import base64, html as htmllib, ipaddress, json, math, os, re, socket, threading
 import urllib.error, urllib.request
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -23,8 +23,10 @@ from psycopg.types.json import Jsonb
 
 import director
 import media
+import real_look
 import run_control
 import studio_tools
+import viral_style
 from content_types import CONTENT_TYPES
 
 STORAGE_DIR = Path(__file__).parent / "storage"
@@ -70,23 +72,33 @@ Show the situation the user describes (most important):
 
 Image prompts (create_media image_prompts):
 - Exactly the number in the MEDIA PLAN. Each one shows the REAL subject of the request from a different angle or moment, in story order.
-  Example for an online Python course: 1 a focused learner at a laptop with colourful code-like shapes on screen in a bright modern room, 2 a close-up of hands typing with a cup of coffee, 3 a proud learner celebrating a finished project.
+  Example for an online Python course: 1 a young woman in a cotton kurta at a small desk by the window, laptop open, notebook full of handwriting, chewing her pen while she thinks, 2 a close-up from the side of her hands typing next to a steel tumbler of coffee, 3 the same woman leaning back and laughing with a friend who looks at the laptop.
 - Describe the main subject the SAME way in every prompt so the pictures match (same colours, same setting, same style).
-- 40 to 80 words: subject, action, setting, lighting, camera angle, mood, style (realistic photo for products, places and food; clean modern illustration for ideas and software).
-- NEVER ask for written text, letters, numbers, logos or brand names inside the image. NEVER depict real, recognisable people.
+- 40 to 80 words: subject, action, setting, lighting, camera angle, mood. See REAL LOOK or DRAWN LOOK at the end of these rules.
+- NEVER ask for written text, letters, numbers, logos or brand names inside the image. NEVER depict a celebrity, a politician or a named real person; ordinary invented people are welcome.
 - Each image also gets a caption of at most 8 words.
+
+What makes people stop, watch to the end and share (use it in every post, in your own way):
+- The first second decides. Scene 1 and the first caption line start in the middle of the action, with a surprise, a question, a problem everybody knows, or the finished result. Never start with a greeting, a logo, a slow landscape or "Welcome to".
+- One idea in one post. Every scene gives a new reason to keep watching: a new view, a step forward or an answer. Cut everything else.
+- Make it about the viewer: a feeling or a small everyday moment first, the business second.
+- Show it, do not claim it: a close-up of the real thing is stronger than words like "best quality".
+- The end answers the first second, so watching it again feels natural. Then ONE clear next step (save, share with a friend, comment, visit).
+- Pictures: one clear subject, understood in one second on a small phone.
+- Everything must also be understood without sound. Never copy the words, scenes, characters or music of another post.
 
 Video (create_media scenes and look): work like a film director and editor. First write the script, then turn it into scenes.
 - scenes: exactly the number in the MEDIA PLAN. Together they tell ONE story in order: scene 1 catches the eye at once (the problem, a surprise or the best moment), the middle scenes show it happening, the last scene shows the result and what to do next. One scene only: it does all of this in one moving shot.
 - If the user wrote a script, scenes, dialogue or steps, follow them exactly in that order and use the user's own words. Do not add new ideas and do not leave out a scene. When there are more parts than scenes, put neighbouring parts together.
-- Every scene has three parts:
+- Every scene has four parts:
   shot: what the camera sees, in English. ONE moving action that can be filmed in a few seconds.
   text: the words on screen, at most 6 words, in the language of the request. Only facts the user gave. Leave empty when the MEDIA PLAN says no words on screen.
-  say: the spoken line of this scene, in the language of the request, like a real presenter talking to one person. Leave empty when the MEDIA PLAN says no voice-over. All lines together must stay under the word limit in the MEDIA PLAN and read as one flowing text. Write numbers, prices and phone numbers the way they are spoken. No emojis, no hashtags.
+  say: the spoken line of this scene, in the voice language of the MEDIA PLAN (else in the language of the request), like a real presenter talking to one person. Leave empty when the MEDIA PLAN says no voice-over. All lines together must stay under the word limit in the MEDIA PLAN and read as one flowing text. Write numbers, prices and phone numbers the way they are spoken. No emojis, no hashtags.
+  find: 2 to 4 simple English words for a film library that could show this scene, for example: chef cooking biryani. No names.
 - look: one English sentence that fixes the main person (age, clothes, hair), the product or place, the time of day and the colours. It is added to every scene, so the person and the place stay the same.
 - Change the camera between scenes: wide view, close-up, over the shoulder, moving with the person.
 - Each shot has 30 to 70 words: the same main subject, what MOVES (people walking, steam rising, camera slowly pushing in, product rotating), the camera movement, the setting and the lighting.
-- No written text, logos or recognisable real people. Keep it tasteful: no blood or gore.
+- No written text, logos, celebrities or named real people. Keep it tasteful: no blood or gore.
 
 Sound (create_media sound), only when the MEDIA PLAN says sound: yes:
 - music: 2 to 4 plain English words for the BACKGROUND MUSIC mood and style (for example "upbeat corporate", "calm acoustic guitar", "festive indian", "cinematic epic"). Leave empty when the MEDIA PLAN says no music.
@@ -143,7 +155,8 @@ TOOLS = [
                 },
                 "look": {"type": "string"},
                 "scenes": {"type": "array", "items": {"type": "object", "required": ["shot"], "properties": {
-                    "shot": {"type": "string"}, "text": {"type": "string"}, "say": {"type": "string"}}}},
+                    "shot": {"type": "string"}, "text": {"type": "string"}, "say": {"type": "string"},
+                    "find": {"type": "string", "description": "2 to 4 simple English words to find a filmed clip of this scene, for example: chef cooking biryani"}}}},
                 "sound": {"type": "object", "properties": {"music": {"type": "string"},
                                                             "effects": {"type": "string"},
                                                             "keywords": {"type": "string"},
@@ -206,9 +219,11 @@ def chat(state, messages):
         raise RuntimeError("No brain configured. Add LLM_1_KEY, LLM_1_URL and LLM_1_MODEL to .env")
     last = None
     for b, m in options:
-        c = OpenAI(api_key=b["key"], base_url=b["url"], timeout=40.0, max_retries=0)
-        for attempt in range(3):
+        for attempt in range(2):
             run_control.check()
+            if last and run_control.left() < 60:
+                raise last
+            c = OpenAI(api_key=b["key"], base_url=b["url"], timeout=max(10.0, min(40.0, run_control.left())), max_retries=0)
             try:
                 resp = c.chat.completions.create(model=m, messages=messages, tools=TOOLS)
                 state["current"] = (b, m)
@@ -396,9 +411,12 @@ def style_suffix(content_type):
 
 
 # ---------------- step logging ----------------
+_NUMBERING = threading.Lock()        # pictures, video and voice are made side by side and may not take the same step number
+
+
 def log_step(pool, job_id, name, args=None, status="running", output=None):
     run_control.check()
-    with pool.connection() as conn:
+    with _NUMBERING, pool.connection() as conn:
         return conn.execute(
             "INSERT INTO job_steps (job_id, step_no, tool_name, input, status, output, finished_at) "
             "VALUES (%s, (SELECT COALESCE(MAX(step_no),0)+1 FROM job_steps WHERE job_id=%s), %s, %s, %s, %s, "
@@ -457,7 +475,8 @@ def tool_create_media(pool, job_id, a):
     """Makes exactly the planned number of images and the video. Calling it again only makes what is missing."""
     plan = plan_of(pool, job_id)
     job = job_row(pool, job_id)
-    style = style_suffix(job["content_type"])
+    style = style_suffix(job["content_type"]) if real_look.DRAWN.get() else real_look.clean(style_suffix(job["content_type"]))
+    style = ", " + style.lstrip(", ") if style else ""
     aspect = plan.get("aspect_ratio", "1:1")
     refs = reference_pictures(job_id) if plan.get("attachments") == "reference" else []
     image_choice = plan.get("image_model", "auto")
@@ -472,120 +491,160 @@ def tool_create_media(pool, job_id, a):
     if not prompts and isinstance(a.get("image_prompts"), list):
         prompts = [{"prompt": str(p), "caption": ""} for p in a["image_prompts"] if isinstance(p, str) and p.strip()]
 
-    # ----- images: exactly the missing number -----
-    missing = max(0, want_images - have_images)
-    made, errors = [], []
-    if missing:
-        if not prompts:
-            base = job.get("seo_title") or job["instruction"][:200]
-            prompts = [{"prompt": f"{base}, professional social media visual", "caption": ""}]
-        todo = []
-        for i in range(missing):
-            p = dict(prompts[(have_images + i) % len(prompts)])
-            if have_images + i >= len(prompts):
-                p["prompt"] += ", shown from a different angle"
-            todo.append(p)
-        steps = [log_step(pool, job_id, "generate_image", {"prompt": p["prompt"][:600], "caption": str(p.get("caption", ""))[:80],
-                                                           "model": image_choice}) for p in todo]
+    if not prompts:
+        prompts = [{"prompt": f"{job.get('seo_title') or job['instruction'][:200]}, professional social media visual", "caption": ""}]
+    if not shots:
+        shots = [p["prompt"] for p in prompts]
 
-        def one(p):
-            return media.make_image(p["prompt"].strip()[:900] + style, aspect, image_choice, refs=refs)
+    def make_images():
+        """Exactly the missing number of pictures."""
+        missing = max(0, want_images - have_images)
+        if missing:
+            todo = []
+            for i in range(missing):
+                p = dict(prompts[(have_images + i) % len(prompts)])
+                if have_images + i >= len(prompts):
+                    p["prompt"] += ", shown from a different angle"
+                todo.append(p)
+            steps = [log_step(pool, job_id, "generate_image", {"prompt": p["prompt"][:600], "caption": str(p.get("caption", ""))[:80],
+                                                               "model": image_choice}) for p in todo]
 
-        with ThreadPoolExecutor(max_workers=3) as pool_x:
-            results = list(pool_x.map(run_control.carry(lambda p: _safe(one, p)), todo))
-        folder = STORAGE_DIR / f"job_{job_id}"
-        folder.mkdir(parents=True, exist_ok=True)
-        for step_id, (res, err) in zip(steps, results):
-            if err:
-                errors.append(err)
-                finish_step(pool, step_id, {"error": err[:400]})
-                continue
-            data, model_id = res
-            with pool.connection() as conn:
-                n = conn.execute("SELECT COUNT(*) AS n FROM assets WHERE job_id=%s AND kind='image'", (job_id,)).fetchone()["n"]
-            path = folder / f"image_{n + 1}.jpg"
-            path.write_bytes(data)
-            aid = add_asset(pool, job_id, "image", path, model_id)
-            made.append(aid)
-            finish_step(pool, step_id, {"ok": True, "asset_id": aid, "model": model_id,
-                                        "summary": f"Made with {media.IMAGE_BY_ID[model_id]['label']}"})
+            def one(p):
+                return media.make_image(p["prompt"].strip()[:900] + style, aspect, image_choice, refs=refs)
 
-    # ----- video: one, of exactly the planned length -----
-    video_note = "not requested"
-    if plan.get("video") and not have_videos:
-        if video_tries >= 2:
-            video_note = "failed twice before, skipped"
-        elif video_tries and run_control.left() < 120:
-            video_note = "failed before, and there is no time for a second try"
-        else:
-            seconds = int(plan.get("seconds") or media.default_seconds())
-            if not shots:
-                shots = [p["prompt"] for p in prompts] or [job.get("seo_title") or job["instruction"][:300]]
-            scenes = director.clean_scenes(raw_scenes, shots, a.get("look"))
-            if plan.get("style") != "single" and len(scenes) > plan.get("video_shots_needed", 1):     # never film more than was planned
-                scenes = scenes[:max(1, int(plan.get("video_shots_needed", 1)))]
-            for k in range(len(scenes), int(plan.get("video_shots_needed", 1))):      # the brain wrote too few
-                scenes.append({"shot": scenes[k % len(scenes)]["shot"] + " Shown from a different camera angle.", "text": "", "say": ""})
-            if not plan.get("captions", True):
-                scenes = [{**s, "text": ""} for s in scenes]
-            script = " ".join(s["say"] for s in scenes if s["say"]) if plan.get("sound") and plan.get("voice") else ""
-            step_id = log_step(pool, job_id, "generate_video", {"scenes": [{**s, "shot": s["shot"][:400]} for s in scenes], "seconds": seconds,
-                                                                 "model": video_choice})
-            with pool.connection() as conn:
-                imgs = conn.execute("SELECT storage_path FROM assets WHERE job_id=%s AND kind='image' ORDER BY id",
-                                    (job_id,)).fetchall()
-            caps = [str(p.get("caption", ""))[:60] for p in prompts]
-            # our own music goes under the video, so the video itself must not come with other music
-            quiet = " Only the natural sound of the scene, no music, no speech." if plan.get("sound") and (plan.get("music", True) or script) else ""
-            voice_file, voice_error = None, ""
-            if script:
-                (STORAGE_DIR / f"job_{job_id}").mkdir(parents=True, exist_ok=True)
-                voice_file, voice_error = _safe(studio_tools.make_voice, script, STORAGE_DIR / f"job_{job_id}")
-            try:
-                path, model_id, n_clips, length = media.make_video(
-                    [s["shot"] + style + quiet for s in scenes], seconds, aspect, video_choice, STORAGE_DIR / f"job_{job_id}",
-                    image_paths=[STORAGE_DIR / r["storage_path"] for r in imgs], captions=caps,
-                    keep_sound=bool(plan.get("sound")), scenes=scenes, lens=director.scene_lengths(scenes, seconds), refs=refs,
-                    subtitles=bool(plan.get("captions", True)), extra=style + quiet)
-                aid = add_asset(pool, job_id, "video", path, model_id)
-                label = media.VIDEO_BY_ID[model_id]["label"]
-                finish_step(pool, step_id, {"ok": True, "asset_id": aid, "seconds": length, "model": model_id, "clips": n_clips,
-                                            "summary": f"{length:g} second video made with {label}"
-                                                       + (f", {len(scenes)} scenes filmed and edited together" if model_id != "slideshow" and len(scenes) > 1 else "")})
-                video_note = f"{length:g} s video made"
-                own_sound = bool(media.VIDEO_BY_ID[model_id].get("audio")) and media.has_sound(path)
-                if plan.get("sound"):
-                    snd = a.get("sound") if isinstance(a.get("sound"), dict) else {}
-                    kw = str(snd.get("keywords") or "").strip() or (job.get("seo_title") or "upbeat")
-                    music = (str(snd.get("music") or "").strip() or kw) if plan.get("music", True) else ""
-                    # a video that came with natural sound needs no extra effect
-                    effects = str(snd.get("effects") or "").strip() if plan.get("effects", True) and not own_sound else ""
-                if plan.get("sound") and (music or effects or voice_file):
-                    sid = log_step(pool, job_id, "add_sound", {"music": music[:100], "effects": effects[:100], "voice": script[:600]})
-                    try:
-                        credit = media.add_audio(path, music, effects, length, track=str(plan.get("track") or "") if music else "",
-                                                 content_type=job.get("content_type") or "",
-                                                 topic=f"{job.get('seo_title') or ''} {(job.get('user_prompt') or job['instruction'])[:300]}",
-                                                 keep_own=own_sound, voice_file=voice_file)
-                        if voice_error:
-                            credit += f" (no voice-over: {voice_error})"
-                        finish_step(pool, sid, {"ok": True, "summary": "Sound added · " + credit})
-                        video_note += " with sound"
-                    except Exception as e:
-                        finish_step(pool, sid, {"error": "No music added: " + str(e)[:300]})
-            except Exception as e:
-                print(f"[agent] job {job_id} video failed: {e}")
-                finish_step(pool, step_id, {"error": media.say(e)[:500]})
-                video_note = "failed: " + str(e)[:200]
-            finally:
-                if voice_file:
-                    voice_file.unlink(missing_ok=True)
+            with ThreadPoolExecutor(max_workers=3) as pool_x:
+                results = list(pool_x.map(run_control.carry(lambda p: _safe(one, p)), todo))
+            folder = STORAGE_DIR / f"job_{job_id}"
+            folder.mkdir(parents=True, exist_ok=True)
+            for step_id, (res, err) in zip(steps, results):
+                if err:
+                    finish_step(pool, step_id, {"error": err[:400]})
+                    continue
+                data, model_id = res
+                run_control.check()                  # cancelled meanwhile: leave no file behind
+                with pool.connection() as conn:
+                    n = conn.execute("SELECT COUNT(*) AS n FROM assets WHERE job_id=%s AND kind='image'", (job_id,)).fetchone()["n"]
+                path = folder / f"image_{n + 1}.jpg"
+                path.write_bytes(data)
+                aid = add_asset(pool, job_id, "image", path, model_id)
+                finish_step(pool, step_id, {"ok": True, "asset_id": aid, "model": model_id,
+                                            "summary": f"Made with {media.IMAGE_BY_ID[model_id]['label']}"})
+
+    def make_video_part():
+        """One video of exactly the planned length. Returns a note for the brain."""
+        video_note = "not requested"
+        if plan.get("video") and not have_videos:
+            if video_tries >= 2:
+                video_note = "failed twice before, skipped"
+            elif video_tries and run_control.left() < 120:
+                video_note = "failed before, and there is no time for a second try"
+            else:
+                seconds = int(plan.get("seconds") or media.default_seconds())
+                scenes = director.clean_scenes(raw_scenes, shots, a.get("look"))
+                if plan.get("style") != "single" and len(scenes) > plan.get("video_shots_needed", 1):     # never film more than was planned
+                    scenes = scenes[:max(1, int(plan.get("video_shots_needed", 1)))]
+                for k in range(len(scenes), int(plan.get("video_shots_needed", 1))):      # the brain wrote too few
+                    scenes.append({"shot": scenes[k % len(scenes)]["shot"] + " Shown from a different camera angle.", "text": "", "say": ""})
+                if not plan.get("captions", True):
+                    scenes = [{**s, "text": ""} for s in scenes]
+                script = " ".join(s["say"] for s in scenes if s["say"]) if plan.get("sound") and plan.get("voice") else ""
+                step_id = log_step(pool, job_id, "generate_video", {"scenes": [{**s, "shot": s["shot"][:400]} for s in scenes], "seconds": seconds,
+                                                                     "model": video_choice})
+
+                def pictures():
+                    """The pictures of the post that are ready, for the spare video."""
+                    with pool.connection() as conn:
+                        rows = conn.execute("SELECT storage_path FROM assets WHERE job_id=%s AND kind='image' ORDER BY id", (job_id,)).fetchall()
+                    return [STORAGE_DIR / r["storage_path"] for r in rows]
+                caps = [str(p.get("caption", ""))[:60] for p in prompts]
+                # our own music goes under the video, so the video itself must not come with other music
+                quiet = " Only the natural sound of the scene, no music, no speech." if plan.get("sound") and (plan.get("music", True) or script) else ""
+                voice_file, voice_error, lang = None, "", str(plan.get("voice_lang") or "")
+                speaking = helpers.submit(run_control.carry(_safe), speak, scenes, lang, STORAGE_DIR / f"job_{job_id}") if script else None
+                try:
+                    path, model_id, n_clips, length = media.make_video(
+                        [real_look.clean(s["shot"]) + style + real_look.film() + quiet for s in scenes], seconds, aspect, video_choice, STORAGE_DIR / f"job_{job_id}",
+                        image_paths=pictures, captions=caps,
+                        keep_sound=bool(plan.get("sound")), scenes=scenes, lens=director.scene_lengths(scenes, seconds), refs=refs,
+                        subtitles=bool(plan.get("captions", True)), extra=style + real_look.film() + quiet)
+                    if speaking:                     # recorded while the video was filmed
+                        try:
+                            voice_file, voice_error = speaking.result(timeout=max(5, run_control.left()))
+                        except TimeoutError:
+                            voice_error = "the voice service was too slow"
+                    aid = add_asset(pool, job_id, "video", path, model_id)
+                    label = media.VIDEO_BY_ID[model_id]["label"]
+                    finish_step(pool, step_id, {"ok": True, "asset_id": aid, "seconds": length, "model": model_id, "clips": n_clips,
+                                                "summary": f"{length:g} second video made with {label}"
+                                                           + (f", {len(scenes)} scenes filmed and edited together" if model_id != "slideshow" and len(scenes) > 1 else "")
+                                                           + (". The real video services were too slow or busy, so it is made from moving pictures. Run it again for a filmed video"
+                                                              if model_id == "slideshow" and video_choice != "slideshow" else "")
+                                                           + (f". {scenes[0]['credit']}" if scenes[0].get("credit") else "")})
+                    video_note = f"{length:g} s video made"
+                    own_sound = bool(media.VIDEO_BY_ID[model_id].get("audio")) and media.has_sound(path)
+                    if plan.get("sound"):
+                        snd = a.get("sound") if isinstance(a.get("sound"), dict) else {}
+                        kw = str(snd.get("keywords") or "").strip() or (job.get("seo_title") or "upbeat")
+                        music = (str(snd.get("music") or "").strip() or kw) if plan.get("music", True) else ""
+                        # a video that came with natural sound needs no extra effect
+                        effects = str(snd.get("effects") or "").strip() if plan.get("effects", True) and not own_sound else ""
+                    if plan.get("sound") and (music or effects or voice_file):
+                        sid = log_step(pool, job_id, "add_sound", {"music": music[:100], "effects": effects[:100], "voice": script[:600]})
+                        try:
+                            credit = media.add_audio(path, music, effects, length, track=str(plan.get("track") or "") if music else "",
+                                                     content_type=job.get("content_type") or "",
+                                                     topic=f"{job.get('seo_title') or ''} {(job.get('user_prompt') or job['instruction'])[:300]}",
+                                                     keep_own=own_sound, voice_file=voice_file)
+                            if voice_error:
+                                credit += f" (no voice-over: {voice_error})"
+                            elif voice_file and lang:
+                                credit += f" in {studio_tools.VOICE_LANGS[lang][0]}"
+                            finish_step(pool, sid, {"ok": True, "summary": "Sound added · " + credit})
+                            video_note += " with sound"
+                        except Exception as e:
+                            finish_step(pool, sid, {"error": "No music added: " + str(e)[:300]})
+                except Exception as e:
+                    print(f"[agent] job {job_id} video failed: {e}")
+                    finish_step(pool, step_id, {"error": media.say(e)[:500]})
+                    video_note = "failed: " + str(e)[:200]
+                finally:
+                    for f in (STORAGE_DIR / f"job_{job_id}").glob("_voice.*"):
+                        f.unlink(missing_ok=True)
+        return video_note
+
+    # pictures, video and voice are made side by side: that saves minutes
+    helpers = ThreadPoolExecutor(max_workers=2)
+    try:
+        pics = helpers.submit(run_control.carry(make_images))
+        video_note = make_video_part()
+        try:
+            pics.result()
+        except Exception as e:
+            print(f"[agent] job {job_id} pictures failed: {e!r}")
+    finally:
+        helpers.shutdown(wait=False, cancel_futures=True)      # never wait for a voice that is too slow
 
     have_images, have_videos, _, _ = counts(pool, job_id)
     if have_images == 0 and have_videos == 0:
         return {"error": "No image or video could be made.", "stop": True}
     return {"ok": True, "images_ready": have_images, "images_planned": want_images, "video": video_note,
             "next": "Call submit_for_approval now."}
+
+
+def speak(scenes, lang, folder):
+    """Records the spoken lines. When the brain wrote them in another language than the user picked, they are translated first."""
+    lines = [s["say"] for s in scenes if s["say"]]
+    if lang and not studio_tools.written_in(" ".join(lines), lang):
+        import viral
+        name = studio_tools.VOICE_LANGS[lang][0]
+        got = viral.ask_json("You translate the voice-over of a short video. Reply with JSON only.",
+                             f"Translate every line into simple, natural spoken {name}, written in {name} letters. Keep names, numbers and the meaning, "
+                             f"keep each line as short as it is. Reply {{\"lines\": [...]}} with exactly {len(lines)} lines.\n{json.dumps(lines, ensure_ascii=False)}")
+        lines = [str(x).strip() for x in got.get("lines") or []]
+        if not studio_tools.written_in(" ".join(lines), lang):
+            raise media.MediaError(f"the text could not be written in {name}")
+    folder.mkdir(parents=True, exist_ok=True)
+    return studio_tools.make_voice(" ".join(lines), folder, lang)
 
 
 def reference_pictures(job_id):
@@ -666,6 +725,30 @@ def fail_job(pool, job_id, message):
         conn.execute("UPDATE content_jobs SET status='failed', gen_finished_at=NOW(), updated_at=NOW() WHERE id=%s AND status='generating'", (job_id,))
 
 
+def out_of_time(pool, job_id):
+    """The minutes of this post are over: what is ready becomes the draft, else the post is closed as failed."""
+    text = f"This took longer than {run_control.minutes():g} minutes, so it was stopped."
+    with pool.connection() as conn:
+        conn.execute("UPDATE job_steps SET status='failed', finished_at=NOW(), output=%s WHERE job_id=%s AND status='running'", (Jsonb({"error": text}), job_id))
+        kept = conn.execute("UPDATE content_jobs SET status='draft', gen_finished_at=NOW(), updated_at=NOW() WHERE id=%s AND status='generating' AND seo_title IS NOT NULL "
+                            "AND EXISTS (SELECT 1 FROM assets WHERE job_id=content_jobs.id AND provider <> 'upload') RETURNING id", (job_id,)).fetchone()
+    if not kept:
+        fail_job(pool, job_id, text + " Please run it again.")
+    settle(pool, job_id, failed=not kept)
+
+
+def lessons_block(pool, job):
+    """What the agent learned from famous posts: for this post (the user chose them in Viral Content), else for its content type."""
+    import viral
+    mine = [str(x)[:220] for x in (job.get("media_options") or {}).get("lessons") or []][:16]
+    known = [] if mine else viral.known_lessons(pool, job)
+    if not mine and not known:
+        return ""
+    return ("\n\nWHAT WORKS NOW (observed in posts on this subject that got the most views). Use these techniques for the text, the pictures, the script, the pace "
+            "and the sound, with your own idea, words and scenes. Never copy or name the observed posts. The rules above and the MEDIA PLAN win over this list:\n- "
+            + "\n- ".join(mine or known))
+
+
 # ---------------- the user's attached pictures ----------------
 USE_ATTACHED = re.compile(
     r"\b(?:use|post|publish|share|upload|include|put)\b[^.\n]{0,30}\b(?:this|these|my|attached|above|below|pasted|uploaded|same|the)\b"
@@ -713,6 +796,9 @@ def run_agent(pool, job_id):
         prompt = (job.get("user_prompt") or "").strip() or job["instruction"]
         fmt = job.get("post_format") or ""
 
+        # Real camera pictures, unless the user asks for a drawing
+        real_look.DRAWN.set(real_look.wants_drawing(prompt, job["content_type"]))
+
         # 1. Read attachments and links, if any
         context = ""
         uploads = STORAGE_DIR / "uploads" / f"job_{job_id}"
@@ -751,7 +837,7 @@ def run_agent(pool, job_id):
         elif plan["style"] == "single":      # one moving take, or as few takes as the model needs for the length
             need_shots = max(1, min(9, math.ceil(plan["seconds"] / max(3, min(clip, plan["seconds"])))))
         else:
-            need_shots = director.scene_count(plan["seconds"])
+            need_shots = director.scene_count(plan["seconds"], viral_style.pace(job))
         if plan["voice"] and not studio_tools.voice_ready():
             plan["voice"] = False
         if plan["video"] and chain and chain[0]["provider"] == "slideshow":
@@ -786,8 +872,10 @@ def run_agent(pool, job_id):
                       f"- shape: {plan['aspect_ratio']}\n"
                       f"- sound: {sound_line(plan)}")
         if need_shots:
-            media_plan += (f"\n- voice-over: {'yes, all say lines together at most ' + str(director.max_words(plan['seconds'])) + ' words' if plan['voice'] else 'no, leave every say empty'}"
-                           f"\n- words on screen: {'yes' if plan['captions'] else 'no, leave every text empty'}"
+            media_plan += (f"\n- voice-over: {'yes, all say lines together at most ' + str(director.max_words(plan['seconds'], plan.get('voice_lang', ''))) + ' words' if plan['voice'] else 'no, leave every say empty'}"
+                           + (f"\n- voice language: {studio_tools.VOICE_LANGS[plan['voice_lang']][0]}. Write EVERY say line in {studio_tools.VOICE_LANGS[plan['voice_lang']][0]}, in its own letters, "
+                              "the way people speak at home, also when the request or the other texts are in another language" if plan["voice"] and plan.get("voice_lang") else "")
+                           + f"\n- words on screen: {'yes' if plan['captions'] else 'no, leave every text empty'}"
                            + ("\n- post type: " + media.FORMATS[fmt] if fmt in media.FORMATS else ""))
         scene = re.sub(r"https?://\S+", "", prompt).strip()
         media_plan += ("\n\nSCENE TO SHOW (the user's own words; every image and video scene must show this situation):\n"
@@ -796,7 +884,7 @@ def run_agent(pool, job_id):
         # 3. The brain writes, our tools make the media
         choice = job["model_choice"]
         state = {"current": None, "preferred": None if choice == "auto" else choice}
-        system = SYSTEM + EXTRA + type_block(job["content_type"])
+        system = SYSTEM + EXTRA + type_block(job["content_type"]) + lessons_block(pool, job) + viral_style.block(job) + real_look.rules()
         messages = [
             {"role": "system", "content": system},
             {"role": "user", "content":
@@ -824,6 +912,9 @@ def run_agent(pool, job_id):
                     submitted = True
                 if result.get("stop"):      # every service was already tried, so asking again only wastes the user's time
                     fail_job(pool, job_id, "The post was stopped because no picture or video could be made. The reason is above.")
+                    return
+                if name == "create_media" and result.get("ok") and job_row(pool, job_id)["seo_title"]:       # everything is there: no need to ask the brain again
+                    run_tool(pool, job_id, "submit_for_approval", {"summary": "Text, pictures and video are ready."})
                     return
                 messages.append({"role": "tool", "tool_call_id": call.id, "content": json.dumps(result)})
             if submitted:

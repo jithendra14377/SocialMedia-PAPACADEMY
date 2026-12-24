@@ -21,7 +21,7 @@ import psycopg
 import business
 import daily
 import run_control
-from agent import fail_job, run_agent, settle
+from agent import out_of_time, run_agent, settle
 from publisher import NAMES, notify, post_code, publish_job
 from settings_mail import email_day_summary, get_system, get_workspace, smtp_ready
 
@@ -84,7 +84,7 @@ def _claim_generation():
 def _make(job_id: int) -> None:
     """Makes one post. Ends at once when the user cancels it: a request that is still open is left alone and its answer thrown away."""
     work = run_control.start(job_id, run_agent, POOL, job_id)
-    latest = time.monotonic() + (run_control.minutes() + 15) * 60       # after the time limit only the editing and saving is left
+    latest = time.monotonic() + run_control.minutes() * 60
     while work.is_alive():
         work.join(1)
         try:
@@ -97,8 +97,7 @@ def _make(job_id: int) -> None:
             return
         if time.monotonic() > latest:
             run_control.stop(job_id)
-            fail_job(POOL, job_id, "This took too long, so it was stopped. Please run it again.")
-            settle(POOL, job_id, failed=True)
+            out_of_time(POOL, job_id)
             return
 
 

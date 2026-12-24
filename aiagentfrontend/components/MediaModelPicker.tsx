@@ -10,6 +10,7 @@ const PROVIDER: Record<string, { letter: string; name: string; cls: string }> = 
   cloudflare: { letter: "CF", name: "Cloudflare", cls: "bg-orange-500/20 text-orange-300" },
   huggingface: { letter: "HF", name: "Hugging Face", cls: "bg-yellow-500/20 text-yellow-200" },
   agnes: { letter: "A", name: "Agnes AI", cls: "bg-sky-500/20 text-sky-300" },
+  pexels: { letter: "P", name: "Pexels", cls: "bg-emerald-500/20 text-emerald-200" },
   slideshow: { letter: "▶", name: "On your PC", cls: "bg-slate-500/20 text-slate-200" },
 };
  

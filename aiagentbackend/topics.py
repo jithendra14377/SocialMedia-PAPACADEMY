@@ -41,7 +41,80 @@ _EXTRA = {
             "salary,work from home,walk in,walk-ins,interviews,candidates,candidate,employer,employers,hire,udyogam,udyogalu,cv",
 }
 _DROP = {"tech": {"it", "digital"}, "travel": {"package", "packages"}}    # too common to prove anything
+_NEW = {       # business type: (words that belong to it, clear words, types it is close to, example texts)
+    "healthcare": ("hospital,clinic,doctor,doctors,nurse,nurses,patient,patients,treatment,surgery,check-up,checkup,health,health camp,dental,dentist,"
+                   "teeth,eye,eyes,heart,sugar,diabetes,bp,blood test,scan,xray,lab,pharmacy,medicine,medicines,vaccine,vaccination,physiotherapy,"
+                   "ayurveda,homeopathy,ambulance,pregnancy,vaidyam,aasupatri",
+                   "hospital,clinic,dentist,dental,surgery,health camp,eye camp,pharmacy,vaccination,physiotherapy,doctor,diagnostic", {"fitness"},
+                   ("Free eye check-up camp at our clinic this Sunday.", "World Health Day message from our hospital for all families.",
+                    "We are hiring two staff nurses for our hospital.")),
+    "beauty": ("beauty,salon,parlour,parlor,spa,makeup,make-up,hair,haircut,hairstyle,hair colour,skin,skincare,facial,massage,nails,manicure,pedicure,"
+               "mehndi,bridal,threading,waxing,cosmetics,beautician,stylist,glow,keratin,smoothening",
+               "salon,parlour,makeup,skincare,haircut,facial,manicure,pedicure,beautician,hair spa", {"fashion"},
+               ("Bridal make-up and hair package at our salon for the wedding season.", "Sankranti glow package at our salon with facial and hair spa.",
+                "We are hiring a beautician and a hair stylist for our salon.")),
+    "jewellery": ("jewellery,jewelry,gold,silver,diamond,diamonds,necklace,earrings,bangles,ring,rings,chain,chains,pendant,temple jewellery,bridal set,"
+                  "gemstone,ornaments,anklets,carat,hallmark,nagalu,bangaram", "jewellery,jewelry,necklace,gold ornaments,diamond ring,bangles,earrings",
+                  {"fashion", "product"}, ("New temple jewellery collection for brides.", "Akshaya Tritiya offer on gold chains at our jewellery shop.",
+                                           "We are hiring a sales executive for our jewellery showroom.")),
+    "automotive": ("car,cars,bike,bikes,scooter,scooters,vehicle,vehicles,garage,mechanic,mechanics,service centre,service center,car wash,tyre,tyres,"
+                   "engine,engine oil,battery,brake,brakes,mileage,driving,driving school,showroom,ev,electric bike,electric car,test drive,spare parts,auto,truck,tractor",
+                   "car wash,garage,mechanic,tyres,engine oil,driving school,test drive,bike service,car service,used cars,spare parts", {"product"},
+                   ("Free check-up for all bikes at our service centre this week.", "Dasara vehicle pooja at our showroom with special offers.",
+                    "We are hiring two bike mechanics for our garage.")),
+    "finance": ("finance,loan,loans,home loan,personal loan,gold loan,insurance,policy,premium,health insurance,life insurance,saving,savings,invest,"
+                "investment,mutual fund,mutual funds,sip,tax,taxes,gst,income tax,itr,accountant,accounting,audit,bank,banking,credit card,chit fund,stock,stocks,money",
+                "insurance,mutual fund,mutual funds,income tax,gst,personal loan,gold loan,chit fund,itr,credit card,accountant", {"real_estate"},
+                ("Explain in simple words why a family needs health insurance.", "New Year message: start a small saving for your family.",
+                 "We are hiring an accountant who knows GST filing.")),
+    "home_decor": ("interior,interiors,interior design,interior designer,furniture,sofa,wardrobe,modular kitchen,curtain,curtains,wallpaper,lighting,lights,"
+                   "paint,flooring,tiles,false ceiling,living room,bedroom,kitchen,decor,home decor,cushions,carpet,balcony,wood,plywood",
+                   "interior design,interior designer,modular kitchen,home decor,furniture,false ceiling,wallpaper,curtains,wardrobe", {"real_estate", "product"},
+                   ("We turn a small living room into a bright and cosy space.", "Diwali home makeover offer on lights and curtains.",
+                    "We are hiring an interior designer for our studio.")),
+    "home_services": ("repair,repairs,plumber,plumbing,electrician,electrical,cleaning,deep cleaning,ac service,ac repair,washing machine,fridge,geyser,"
+                      "pest control,painter,painting,carpenter,laundry,dry cleaning,packers,movers,shifting,water tank,home service,technician,leak,service,doorstep",
+                      "plumber,electrician,deep cleaning,ac service,ac repair,pest control,packers and movers,laundry,carpenter,home cleaning", {"product", "real_estate"},
+                      ("AC service at your home before the summer starts.", "Deep cleaning package for your home before Diwali.",
+                       "We are hiring an electrician and an AC technician.")),
+    "agriculture": ("farm,farms,farmer,farmers,farming,agriculture,crop,crops,seeds,fertilizer,fertilizers,harvest,tractor,irrigation,drip,paddy,cotton,mango,"
+                    "mangoes,vegetables,organic,dairy,milk,cow,cows,buffalo,poultry,greenhouse,nursery,plants,soil,rythu,raitu,vyavasayam,panta",
+                    "farmers,agriculture,fertilizer,paddy,irrigation,harvest,poultry,rythu,vyavasayam,drip irrigation", {"food", "nature", "product"},
+                    ("Our organic vegetables come straight from the farm to your home.", "Sankranti harvest festival wishes to all farmers from our farm.",
+                     "We are hiring workers for the mango harvest at our farm.")),
+    "manufacturing": ("factory,manufacturing,manufacturer,production,machine,machines,machinery,steel,pipes,plastic,packaging,textile,industrial,industry,"
+                      "quality check,assembly,cnc,welding,fabrication,raw material,plant,export,wholesale,dealer,dealers,bulk order",
+                      "factory,manufacturer,machinery,cnc,fabrication,industrial,bulk order,production line", {"product", "tech"},
+                      ("Show how our steel pipes are made and checked.", "Ayudha Pooja celebration at our factory.", "We are hiring machine operators for our factory.")),
+    "devotional": ("temple,temples,pooja,puja,aarti,abhishekam,homam,bhajan,bhajans,devotees,devotional,god,goddess,church,mass,prayer,prayers,mosque,"
+                   "ramadan,spiritual,meditation,ashram,satsang,darshan,prasadam,annadanam,gudi,devalayam,bhakti,seva,festival,festivals",
+                   "aarti,abhishekam,homam,bhajan,devotees,satsang,prasadam,annadanam,darshan", {"events", "travel"},
+                   ("Share a peaceful morning thought with a view of our temple.", "Invite devotees to the evening aarti at our temple on Friday.",
+                    "We need volunteers and a cook for the annadanam at our temple.")),
+    "sports": ("sport,sports,cricket,football,badminton,tennis,kabaddi,volleyball,basketball,swimming,athletics,coach,coaching,academy,tournament,match,team,"
+               "player,players,training,ground,stadium,bat,ball,summer camp,skating,chess,karate,practice,trophy",
+               "cricket academy,tournament,badminton,football,kabaddi,swimming,karate,skating", {"fitness", "leisure", "education"},
+               ("Admissions open for our cricket academy summer camp.", "Invite teams to our Sunday badminton tournament.", "We are hiring a football coach for our academy.")),
+    "entertainment": ("music,dance,dancer,dancers,singer,singers,song,songs,band,dj,show,shows,stage,concert,drama,theatre,film,movie,short film,studio,recording,"
+                      "guitar,piano,keyboard,classical dance,kuchipudi,bharatanatyam,comedy show,artist,artists,audition,performance,entertainment",
+                      "dance class,music class,concert,singer,short film,kuchipudi,bharatanatyam,audition,recording studio", {"events", "leisure", "education"},
+                      ("New batch of our keyboard and singing classes.", "Dance show by our academy students this Saturday evening.",
+                       "Audition for singers and dancers for our stage show.")),
+    "kids": ("kids,kid,children,child,baby,babies,play school,playschool,preschool,kindergarten,day care,daycare,toys,toy,nursery,story,stories,drawing,"
+             "crayons,rhymes,summer camp,activity,activities,parents,mothers,little ones,pillalu",
+             "play school,playschool,preschool,kindergarten,day care,daycare,toys,rhymes", {"education", "product"},
+             ("Admissions open at our play school. Show learning through play.", "Children's Day fun fair at our play school.",
+              "We are hiring a caring teacher for our play school.")),
+    "pets": ("pet,pets,dog,dogs,puppy,puppies,cat,cats,kitten,kittens,bird,birds,fish,aquarium,grooming,pet food,vet,veterinary,kennel,leash,adoption,rabbit",
+             "pet shop,puppies,puppy,pet food,veterinary,pet grooming,aquarium,kennel", {"nature", "product"},
+             ("Grooming day for dogs at our pet shop.", "Pet adoption day at our shop this Sunday.", "We are hiring a pet groomer for our shop.")),
+    "ngo": ("ngo,charity,volunteer,volunteers,donate,donation,donations,awareness,plantation,tree,trees,blood donation,orphanage,old age home,help,support,"
+            "community,social,cause,clean,cleanliness,welfare,rights,women,education,environment,campaign,drive,foundation,trust",
+            "ngo,charity,volunteers,donation,blood donation,orphanage,old age home,tree planting", {"events", "education", "healthcare", "nature"},
+            ("Ask people to join our tree planting drive on Sunday.", "Invite everyone to our blood donation camp.", "We are looking for volunteers and a field worker for our trust.")),
+}
 OWN = {k: (set(v.split()) | _w(_EXTRA.get(k, ""))) - _DROP.get(k, set()) for k, v in CATEGORY_WORDS.items() if k != "nature"}
+OWN.update({k: _w(v[0]) for k, v in _NEW.items()})
 
 STRONG = {
     "real_estate": _w("real estate,realty,bhk,1bhk,2bhk,3bhk,4bhk,2 bhk,3 bhk,4 bhk,villa,villas,flats,apartment,apartments,open plots,"
@@ -71,7 +144,31 @@ STRONG = {
                    "our native place,my village,our village,family function,family photo,family photos,my photo,my photos"),
 }
 # subjects that may be part of the user's own trade, so they never count against it
-FRIENDS = {"travel": {"nature"}, "product": {"fashion"}, "events": {"personal"}, "real_estate": set(), "jobs": {"tech", "education"}}
+FRIENDS = {"travel": {"nature"}, "product": {"fashion"}, "events": {"personal"}, "real_estate": {"home_decor", "home_services"}, "jobs": {"tech", "education"},
+           "fashion": {"beauty", "jewellery"}, "fitness": {"healthcare", "sports", "beauty"}, "education": {"kids", "sports", "entertainment"}, "food": {"agriculture"},
+           "tech": {"manufacturing"}, **{k: v[2] for k, v in _NEW.items()}}
+FRIENDS["product"] |= {"jewellery", "home_decor", "kids", "pets", "automotive", "beauty", "agriculture", "manufacturing"}
+FRIENDS["events"] |= {"devotional", "entertainment"}
+FRIENDS["travel"] |= {"devotional", "automotive"}
+STRONG.update({k: _w(v[1]) for k, v in _NEW.items()})
+
+
+def related(types: set[str]) -> set[str]:
+    """Content types that a business of these types may also choose, for example Salon for a fashion business."""
+    return set(types).union(*(FRIENDS.get(k, set()) for k in types)) if types else set()
+
+
+def guess(text: str) -> str:
+    """The content type that the words of a request point to, "" when they say nothing clear."""
+    t = _norm(text)
+    points = {k: 3 * _count(STRONG.get(k, set()), t) + _count(OWN.get(k, set()), t) for k in {*OWN, "nature"}}
+    if points.get("jobs", 0) < 3:                   # "work" and "career" alone are not a job advert
+        points["jobs"] = 0
+    points["product"] = points.get("product", 0) * 0.5     # shop words are in most requests, so a clearer subject wins
+    points["fashion"] = points.get("fashion", 0) * 0.9     # it also knows the words of beauty and jewellery, which are closer when both fit
+    best = max(points, key=lambda k: (points[k], k))
+    return best if points[best] >= 1 else ""
+
 
 
 def _count(words: set[str], t: str) -> int:
@@ -123,6 +220,9 @@ HINTS = {   # business type: (any post, an event or festival, hiring)
              "Invite job seekers to our career fair this Saturday.",
              "We are hiring a junior web developer in Hyderabad. Freshers welcome."),
 }
+
+
+HINTS.update({k: v[3] for k, v in _NEW.items()})
 
 
 def hint_for(types: list[str], content_type: str, default: str) -> str:

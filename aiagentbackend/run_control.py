@@ -3,9 +3,11 @@
   stop(job_id)     the user pressed Cancel: every wait below ends at once with Cancelled
   pause(seconds)   used instead of time.sleep while waiting for a service
   left()           seconds that are still allowed for the present piece of work
+  branch(work)     work in its own thread that can be stopped alone, for two services that race
   limit(minutes)   a shorter time limit for one piece of work, for example one video service
 
-GENERATION_MINUTES (default 15) in .env is the longest time for pictures and video of one post.
+GENERATION_MINUTES (default 7) in .env is the longest time for one post, from its start to the finished draft. The last
+FINISH seconds are kept free for mixing the sound and saving, so the services have to be ready before that.
 Outside of a post (a script, a test) nothing is limited and nothing can be stopped.
 """
 import contextvars
@@ -22,13 +24,14 @@ class Cancelled(BaseException):
 _STOP: contextvars.ContextVar = contextvars.ContextVar("run_stop", default=None)      # the Event of the post
 _END: contextvars.ContextVar = contextvars.ContextVar("run_end", default=None)        # time.monotonic() when the time is over
 _running: dict[int, threading.Event] = {}
+FINISH = 40
 
 
 def minutes() -> float:
     try:
-        return max(2.0, min(120.0, float(os.environ.get("GENERATION_MINUTES", "").strip() or 15)))
+        return max(2.0, min(120.0, float(os.environ.get("GENERATION_MINUTES", "").strip() or 7)))
     except ValueError:
-        return 15.0
+        return 7.0
 
 
 def start(job_id: int, work, *args) -> threading.Thread:
@@ -37,7 +40,7 @@ def start(job_id: int, work, *args) -> threading.Thread:
 
     def go():
         _STOP.set(event)
-        _END.set(time.monotonic() + minutes() * 60)
+        _END.set(time.monotonic() + minutes() * 60 - FINISH)
         try:
             work(*args)
         except Cancelled:
@@ -100,6 +103,29 @@ def turn(gate: threading.Semaphore):
     finally:
         if got:
             gate.release()
+
+
+class Branch:
+    """One of several pieces of work that run side by side. stop() ends only this one."""
+
+    def __init__(self, work):
+        self.event, self.done, self.result, self.error = threading.Event(), threading.Event(), None, None
+        here = contextvars.copy_context()
+
+        def go():
+            _STOP.set(self.event)
+            try:
+                self.result = work()
+            except Cancelled:
+                self.error = TimeoutError("stopped")
+            except Exception as e:
+                self.error = e
+            finally:
+                self.done.set()
+        threading.Thread(target=here.run, args=(go,), daemon=True).start()
+
+    def stop(self):
+        self.event.set()
 
 
 def carry(work):

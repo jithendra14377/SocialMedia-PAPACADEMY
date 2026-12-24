@@ -126,13 +126,18 @@ export function IdeasTab({ onUse }: { onUse: (i: Idea) => void }) {
   );
 }
 
-export function newPostForm(prompt: string, format: string, kit: Kit | null, at?: string): FormData {
+// The languages a voice-over can speak (the same keys as VOICE_LANGS in aiagentbackend/studio_tools.py)
+export const VOICES: Record<string, string> = { Telugu: "te", Hindi: "hi", Tamil: "ta", Kannada: "kn", English: "en" };
+
+/** voice: the voice language the user picked; without it the language of the brand kit is spoken. */
+export function newPostForm(prompt: string, format: string, kit: Kit | null, at?: string, voice?: string): FormData {
   const fd = new FormData();
   const lines = [prompt.trim(), "", `Tone: ${kit?.tone || "Professional"}.`, ...kitLines(kit)];
   if (kit?.language && kit.language !== "English") lines.push(`Write all the text in ${kit.language}.`);
   fd.append("instruction", lines.join("\n"));
   fd.append("prompt", prompt.trim());
   fd.append("post_format", format);
+  fd.append("voice_lang", voice ?? VOICES[kit?.language ?? "English"] ?? "");
   if (at) fd.append("schedule_at", at);
   return fd;
 }
@@ -142,12 +147,14 @@ export function BulkTab({ kit, onMade }: { kit: Kit | null; onMade: () => void }
   const [format, setFormat] = useState<PostType | "">("");
   const [busy, setBusy] = useState(false);
   const [out, setOut] = useState<{ line: string; ok: boolean; note: string }[]>([]);
+  const [voice, setVoice] = useState("");
+  const movie = ["reel", "short", "video", "post"].includes(format);
   const lines = text.split("\n").map((l) => l.trim()).filter((l) => l.length >= 5);
   async function run() {
     setBusy(true); setOut([]);
     for (const line of lines) {
       try {
-        await api("/jobs", { method: "POST", body: newPostForm(line, format, kit) });
+        await api("/jobs", { method: "POST", body: newPostForm(line, format, kit, undefined, movie ? voice : undefined) });
         setOut((o) => [...o, { line, ok: true, note: "In the queue" }]);
       } catch (e) {
         setOut((o) => [...o, { line, ok: false, note: (e as Error).message }]);
@@ -162,8 +169,15 @@ export function BulkTab({ kit, onMade }: { kit: Kit | null; onMade: () => void }
       <p className="mb-3 text-sm text-violet-200/70">Write one post idea on each line. They wait in a queue and are made one after another. Each one uses today&apos;s credits.</p>
       <textarea value={text} onChange={(e) => setText(e.target.value)} rows={7} placeholder={"Our new villas in Kokapet\nOur site visit weekend\nHow we help with home loans"} className="sf-input w-full" />
       <div className="mt-3 max-w-2xl"><PostTypePicker label="Every line becomes a" value={format} onChange={setFormat} /></div>
+      {movie && (
+        <label className="mt-3 flex items-center gap-2 text-sm">Voice language
+          <select value={voice} onChange={(e) => setVoice(e.target.value)} className="sf-input h-9 w-auto">
+            <option value="">Choose…</option>{Object.entries(VOICES).map(([l, k]) => <option key={k} value={k}>{l}</option>)}
+          </select>
+        </label>
+      )}
       <div className="mt-3 flex flex-wrap items-center gap-2">
-        <button type="button" onClick={run} disabled={busy || !format || !lines.length || lines.length > 10} className="sf-btn px-6 py-2.5 text-sm">{busy ? <>Sending… <Ticking /></> : !format ? "Choose the type first" : `Make ${lines.length} post${lines.length === 1 ? "" : "s"} (${postTypeLabel(format)})`}</button>
+        <button type="button" onClick={run} disabled={busy || !format || (movie && !voice) || !lines.length || lines.length > 10} className="sf-btn px-6 py-2.5 text-sm">{busy ? <>Sending… <Ticking /></> : !format ? "Choose the type first" : movie && !voice ? "Choose the voice language" : `Make ${lines.length} post${lines.length === 1 ? "" : "s"} (${postTypeLabel(format)})`}</button>
         {lines.length > 10 && <span className="text-sm text-amber-200">Use at most 10 lines at a time.</span>}
       </div>
       <ul className="mt-4 space-y-1.5 text-sm">

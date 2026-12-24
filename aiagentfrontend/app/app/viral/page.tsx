@@ -6,17 +6,20 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { useRouter } from "next/navigation";
 import {
-  CheckCircle2, ChevronDown, ExternalLink, Eye, Flame, Heart, Loader2, Megaphone, MessageCircle, RefreshCw, Send, Sparkles,
+  CheckCircle2, ChevronDown, Clapperboard, ExternalLink, Eye, Flame, Heart, Loader2, Megaphone, MessageCircle, RefreshCw, Send, Sparkles,
 } from "lucide-react";
 import { BrandLogo, type Brand } from "@/components/BrandLogo";
 import { chosenAssets } from "@/components/MediaChooser";
 import { Ticking } from "@/components/MakingPost";
+import { ViralPlayer, playerUrl } from "@/components/ViralPlayer";
+import { ViralStudy, type Study } from "@/components/ViralStudy";
+import { StyleDialog, type Style } from "@/components/StyleDialog";
 import { api } from "@/lib/api";
 import { useQueryParam } from "@/lib/useQueryParam";
 
 type Post = {
   platform: string; title: string; author: string; url: string; thumb: string;
-  views: number | null; likes: number | null; comments: number | null; published: string; hashtags: string[];
+  views: number | null; likes: number | null; comments: number | null; published: string; hashtags: string[]; seconds?: number; playable?: boolean;
 };
 type Idea = {
   id: string; rank: number; title: string; why: string; hook: string; keywords: string[]; hashtags: string[];
@@ -25,7 +28,7 @@ type Idea = {
 };
 type Research = {
   job_id: number; status: "none" | "running" | "ready" | "failed"; topic?: string | null; ideas: Idea[];
-  notes: Record<string, string>; chosen: string[]; error?: string | null; elapsed?: number;
+  notes: Record<string, string>; chosen: string[]; study?: Study; styles?: Record<string, Style>; error?: string | null; elapsed?: number;
 };
 type Job = {
   id: number; status: string; instruction: string; seo_title: string | null; description: string | null;
@@ -42,7 +45,7 @@ const EDITABLE = ["draft", "rejected", "pending_approval"];
 const fmt = new Intl.NumberFormat("en", { notation: "compact", maximumFractionDigits: 1 });
 const num = (n: number | null | undefined) => (n ? fmt.format(n) : "");
 const safeUrl = (u: string) => (u.startsWith("https://") ? u : "");
-const userWords = (instruction: string) => instruction.split("\n\nFormat chosen on screen")[0].trim();
+const userWords = (instruction: string) => instruction.split(/\n\n(?:Format|Post type) chosen on screen/)[0].trim();
 
 export default function ViralContent() {
   const router = useRouter();
@@ -55,7 +58,8 @@ export default function ViralContent() {
   const [open, setOpen] = useState<string | null>(null);
   const [pplat, setPplat] = useState<Brand>("instagram");
   const [error, setError] = useState("");
-  const [busy, setBusy] = useState(false);
+  const [busy, setBusy] = useState<"" | "text" | "all">("");
+  const [styleId, setStyleId] = useState("");       // the viral idea whose way of filming is used
   const [drafts, setDrafts] = useState<JobItem[] | null>(null);
 
   // No post chosen yet: show the user's posts that can still be changed
@@ -96,14 +100,27 @@ export default function ViralContent() {
     return () => { stop = true; };
   }, [jobId, start]);
 
-  // While the agent searches, check every 2 seconds
+  // While the agent searches or studies the posts, check every 2 seconds
+  const studying = res?.status === "ready" && res.study?.status === "running";
   useEffect(() => {
-    if (!jobId || res?.status !== "running") return;
+    if (!jobId || (res?.status !== "running" && !studying)) return;
     const t = setInterval(() => {
-      api<Research>(`/viral/${jobId}`).then((r) => { if (r.status !== "running") setRes(r); }).catch(() => {});
+      api<Research>(`/viral/${jobId}`).then((r) => { if (studying ? r.study?.status !== "running" : r.status !== "running") setRes(r); }).catch(() => {});
     }, 2000);
     return () => clearInterval(t);
-  }, [jobId, res?.status]);
+  }, [jobId, res?.status, studying]);
+
+  async function study() {
+    if (!jobId) return;
+    setError("");
+    try {
+      await api(`/viral/${jobId}/study`, { method: "POST", body: JSON.stringify({ ids: picked.slice(0, 3) }) });
+      setRes((r) => (r ? { ...r, study: { status: "running" } } : r));
+    } catch (e) { setError((e as Error).message); }
+  }
+
+  const mergeStyles = useCallback((s: Record<string, Style>) => setRes((r) => (r ? { ...r, styles: { ...r.styles, ...s } } : r)), []);
+  const styleIdea = res?.ideas.find((i) => i.id === styleId);
 
   const chosen = useMemo(() => (res?.ideas ?? []).filter((i) => picked.includes(i.id)), [res, picked]);
   const viralTags = useMemo(() => {
@@ -122,15 +139,21 @@ export default function ViralContent() {
     setPicked((p) => (p.includes(id) ? p.filter((x) => x !== id) : [...p, id]));
   }
 
-  async function submit() {
+  // all = the agent makes a new, better post (text, pictures, video, sound); else only the words of this post change
+  async function submit(all: boolean) {
     if (!jobId || !picked.length) return;
-    setBusy(true); setError("");
+    setBusy(all ? "all" : "text"); setError("");
     try {
+      if (all) {
+        const { id } = await api<{ id: number }>(`/viral/${jobId}/remake`, { method: "POST", body: JSON.stringify({ ids: picked }) });
+        router.push(`/app/content?job=${id}`);
+        return;
+      }
       await api(`/viral/${jobId}/apply`, { method: "POST", body: JSON.stringify({ ids: picked }) });
       router.push(`/app/content?job=${jobId}&ask=1`);
     } catch (e) {
       setError((e as Error).message);
-      setBusy(false);
+      setBusy("");
     }
   }
 
@@ -151,7 +174,7 @@ export default function ViralContent() {
           </span>
           <div>
             <h1 className="text-2xl font-bold leading-tight">Viral Content</h1>
-            <p className="text-sm text-violet-200/70">The viral agent finds the top 10 viral ideas for your post across the platforms. Tick the ones to use.</p>
+            <p className="text-sm text-violet-200/70">The viral agent finds the top 10 viral ideas for your post. Watch them here, see why they are famous, then tick the ones to use.</p>
           </div>
         </div>
         {jobId && res && res.status !== "running" && (
@@ -204,6 +227,8 @@ export default function ViralContent() {
               </div>
             </section>
 
+            {res?.status === "ready" && res.ideas.length > 0 && <ViralStudy study={res.study ?? {}} ticked={picked.length} onStudy={study} />}
+
             {/* ---------- Top 10 ---------- */}
             <section className="sf-panel p-4">
               <h2 className="mb-3 flex items-center gap-2 text-lg font-bold"><Flame className="h-5 w-5 text-orange-300" /> Top 10 viral ideas</h2>
@@ -245,13 +270,18 @@ export default function ViralContent() {
                             <button type="button" onClick={() => toggle(i.id)} disabled={locked} className="mt-1 block text-left text-sm font-semibold leading-snug">
                               {i.title}
                             </button>
+                            {i.posts[0] && <div className="mt-2"><ViralPlayer key={i.posts[0].url} post={i.posts.find((p) => playerUrl(p)) ?? i.posts[0]} /></div>}
                             <div className="mt-2 flex flex-wrap items-center gap-2">
                               {i.platforms.map((p) => <span key={p} title={NAME[p] ?? p}><BrandLogo brand={p} size={20} /></span>)}
                               {i.views > 0 && <span className="flex items-center gap-1 text-xs text-cyan-200"><Eye className="h-3.5 w-3.5" />{num(i.views)} views</span>}
-                              {i.likes > 0 && <span className="flex items-center gap-1 text-xs text-pink-200"><Heart className="h-3.5 w-3.5" />{num(i.likes)}</span>}
+                              {i.likes > 0 && <span className="flex items-center gap-1 text-xs text-pink-500"><Heart className="h-3.5 w-3.5" />{num(i.likes)}</span>}
                               {i.comments > 0 && <span className="flex items-center gap-1 text-xs text-violet-200/80"><MessageCircle className="h-3.5 w-3.5" />{num(i.comments)}</span>}
+                              <button type="button" onClick={() => setStyleId(i.id)} title="A new post about your subject, filmed the way this one is"
+                                className="ml-auto flex items-center gap-1 rounded-lg border border-cyan-300/60 bg-white/10 px-2.5 py-1 text-xs font-semibold hover:bg-white/15">
+                                <Clapperboard className="h-3.5 w-3.5" /> Make in this style
+                              </button>
                               <button type="button" onClick={() => setOpen(open === i.id ? null : i.id)}
-                                className="ml-auto flex items-center gap-1 text-xs text-violet-200/80 hover:text-white">
+                                className="flex items-center gap-1 text-xs text-violet-200/80 hover:text-white">
                                 Details <ChevronDown className={`h-3.5 w-3.5 transition ${open === i.id ? "rotate-180" : ""}`} />
                               </button>
                             </div>
@@ -296,12 +326,20 @@ export default function ViralContent() {
                   </p>
                   {viralKeys.length > 0 && <p className="mt-2 text-xs text-violet-200/80"><b>Keywords:</b> {viralKeys.slice(0, 10).join(", ")}</p>}
                   {viralTags.length > 0 && <p className="mt-1 text-xs text-cyan-200">{viralTags.slice(0, 12).join(" ")}</p>}
-                  <button type="button" onClick={submit} disabled={busy || locked}
-                    className="sf-btn mt-3 flex items-center gap-2 px-6 py-2 text-sm">
-                    {busy ? <Loader2 className="h-4 w-4 animate-spin" /> : <Send className="h-4 w-4" />}
-                    {busy ? "Updating your post…" : "Submit"}
-                  </button>
-                  <p className="mt-2 text-[11px] text-violet-200/60">Your SEO title, description, keywords, hashtags and captions are rewritten with the ticked ideas. Your subject and facts stay the same. Then you go back to Content to send it for approval.</p>
+                  <div className="mt-3 flex flex-wrap gap-2">
+                    <button type="button" onClick={() => submit(false)} disabled={!!busy || locked} className="flex items-center gap-2 rounded-xl border border-violet-400/50 bg-white/10 px-5 py-2 text-sm hover:bg-white/15 disabled:opacity-50">
+                      {busy === "text" ? <Loader2 className="h-4 w-4 animate-spin" /> : <Send className="h-4 w-4" />}
+                      {busy === "text" ? "Updating your post…" : "Use for the text"}
+                    </button>
+                    <button type="button" onClick={() => submit(true)} disabled={!!busy || studying} className="sf-btn flex items-center gap-2 px-5 py-2 text-sm">
+                      {busy === "all" ? <Loader2 className="h-4 w-4 animate-spin" /> : <Sparkles className="h-4 w-4" />}
+                      {busy === "all" ? "Starting…" : studying ? "Studying the posts…" : "Make a better version"}
+                    </button>
+                    <button type="button" onClick={() => setStyleId(picked[0])} disabled={!!busy} className="sf-btn flex items-center gap-2 px-5 py-2 text-sm">
+                      <Clapperboard className="h-4 w-4" /> Make in this style
+                    </button>
+                  </div>
+                  <p className="mt-2 text-[11px] text-violet-200/60"><b>Make in this style</b> watches the {picked.length > 1 ? "first ticked" : "ticked"} post and films your subject in the same way. <b>Use for the text</b> rewrites the SEO title, description, keywords, hashtags and captions of this post. <b>Make a better version</b> makes a new post with new text, pictures, video and sound from what the agent learned. It uses today&apos;s credits, and this post stays as it is. Your subject and facts stay the same.</p>
                 </div>
               )}
               {locked && <p className="mt-3 text-sm text-amber-300">This post is already approved or posted, so it can&apos;t be changed. Create a new post in Content.</p>}
@@ -355,9 +393,13 @@ export default function ViralContent() {
             ) : (
               <p className="text-sm text-violet-200/70">The preview appears when the post is loaded.</p>
             )}
-            {picked.length > 0 && <p className="mt-2 text-[11px] text-violet-200/60">The hashtags show the ticked viral ones first. Press Submit to rewrite the caption too.</p>}
+            {picked.length > 0 && <p className="mt-2 text-[11px] text-violet-200/60">The hashtags show the ticked viral ones first. Use for the text rewrites the caption too.</p>}
           </section>
         </div>
+      )}
+      {jobId && styleIdea && (
+        <StyleDialog key={styleId} jobId={jobId} idea={styleIdea} style={res?.styles?.[styleId] ?? {}} onStyles={mergeStyles}
+          onClose={() => setStyleId("")} onMade={(id) => router.push(`/app/content?job=${id}`)} />
       )}
     </div>
   );

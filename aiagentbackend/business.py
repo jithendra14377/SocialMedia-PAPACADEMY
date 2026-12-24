@@ -39,12 +39,17 @@ TYPES = [
     ("real_estate", "Real estate"), ("food", "Food & restaurant"), ("education", "Education"),
     ("fashion", "Fashion & beauty"), ("fitness", "Fitness & health"), ("tech", "Technology & IT"),
     ("travel", "Travel & tourism"), ("product", "Shop & products"), ("events", "Events & weddings"),
-    ("jobs", "Jobs & recruitment"), ("other", "Other"),
+    ("jobs", "Jobs & recruitment"), ("healthcare", "Hospital & clinic"), ("beauty", "Salon, spa & skin care"),
+    ("jewellery", "Jewellery & gold"), ("automotive", "Cars, bikes & garage"), ("finance", "Finance & insurance"),
+    ("home_decor", "Interiors & home decor"), ("home_services", "Repair, cleaning & home services"), ("agriculture", "Farming & agriculture"),
+    ("manufacturing", "Factory & manufacturing"), ("devotional", "Temple & devotional"), ("sports", "Sports & games"),
+    ("entertainment", "Music, dance & entertainment"), ("kids", "Kids & play school"), ("pets", "Pets & animals care"),
+    ("ngo", "NGO & social cause"), ("other", "Other"),
 ]
 TYPE_KEYS = [k for k, _ in TYPES]
 TYPE_LABEL = dict(TYPES)
 CHECKED = [k for k in TYPE_KEYS if k != "other"]
-ANY_TRADE = {"product", "events", "jobs"}   # content types every business may choose: the text itself must fit the business
+ANY_TRADE = {"product", "events", "jobs", "devotional", "ngo"}   # content types every business may choose: the text itself must fit the business
 
 
 def strike_limit() -> int:
@@ -75,7 +80,22 @@ def clean_type(t: str | None) -> str:
 def guess_type(text: str | None) -> str:
     """Business type from free text such as 'Real estate' or 'Restaurant'."""
     s = (text or "").lower()
-    for key, pat in (("real_estate", r"real|estate|propert|realty|villa|plot|construct|builder"),
+    for key, pat in (("healthcare", r"hospital|clinic|dental|dentist|doctor|pharma|medical|diagnost|physio"),
+                     ("beauty", r"beauty|salon|parlou?r|\bspa\b|make-?up|skin ?care|cosmetic"),
+                     ("jewellery", r"jewel|\bgold\b|diamond"),
+                     ("pets", r"\bpets?\b|veterinar|\bvet\b|aquarium"),
+                     ("kids", r"play ?school|pre-?school|kindergarten|day ?care|\bkids?\b|toys?\b"),
+                     ("sports", r"sport|cricket|football|badminton|swimming"),
+                     ("automotive", r"automo|\bcars?\b|\bbikes?\b|garage|vehicle|driving|\btyres?\b|car wash"),
+                     ("finance", r"financ|insur|\bloans?\b|\bbank|\btax|account(?:ing|ant)|invest|mutual fund"),
+                     ("home_decor", r"interior|decor(?!at)|furnitur|curtain|modular"),
+                     ("home_services", r"plumb|electrician|cleaning|repair|pest control|laundry|packers|carpenter|\bpainting\b"),
+                     ("agriculture", r"agri|farm|dairy|nursery|seeds?\b|fertili[sz]er|poultry"),
+                     ("manufacturing", r"manufactur|factory|industr|fabricat|textile mill"),
+                     ("devotional", r"temple|church|mosque|devotion|spiritual|\bashram|\bpooja|\bpuja"),
+                     ("entertainment", r"entertain|dance|music|\bfilm|studio|theatre|\bband\b"),
+                     ("ngo", r"\bngo\b|charit|foundation|trust\b|social cause|welfare"),
+                     ("real_estate", r"real|estate|propert|realty|villa|plot|construct|builder"),
                      ("food", r"food|restaur|cafe|café|hotel|kitchen|bakery|catering"),
                      ("education", r"educat|school|academy|coach|institut|college|tuition|training"),
                      ("fashion", r"fashion|boutique|cloth|saree|jewel|apparel|beauty|salon"),
@@ -105,12 +125,32 @@ def init(pool) -> None:
     POOL = pool
 
 
+VIRAL_STUDY_SQL = """
+ALTER TABLE viral_research ADD COLUMN IF NOT EXISTS study JSONB NOT NULL DEFAULT '{}';
+CREATE TABLE IF NOT EXISTS viral_lessons (
+    id           BIGSERIAL PRIMARY KEY,
+    content_type VARCHAR(30) NOT NULL,
+    area         VARCHAR(10) NOT NULL,
+    lesson       TEXT NOT NULL,
+    views        BIGINT NOT NULL DEFAULT 0,
+    job_id       BIGINT REFERENCES content_jobs(id) ON DELETE SET NULL,
+    created_at   TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+CREATE INDEX IF NOT EXISTS viral_lessons_type_idx ON viral_lessons (content_type, created_at DESC);
+"""
+
+
 def add_columns() -> None:
     """Runs at every start, right after the database is open."""
     with POOL.connection() as conn:      # the same lines are in database/07 and 08; here an update needs no extra step
         for table, col in (("content_jobs", "gen_finished_at"), ("job_steps", "finished_at")):
             if not conn.execute("SELECT 1 FROM information_schema.columns WHERE table_name=%s AND column_name=%s", (table, col)).fetchone():
                 conn.execute(f"ALTER TABLE {table} ADD COLUMN IF NOT EXISTS {col} TIMESTAMPTZ")
+    with POOL.connection() as conn:      # the same lines are in database/06_viral.sql
+        if not conn.execute("SELECT 1 FROM information_schema.tables WHERE table_name='viral_lessons'").fetchone():
+            conn.execute(VIRAL_STUDY_SQL)
+        if conn.execute("SELECT 1 FROM information_schema.tables WHERE table_name='viral_research'").fetchone():
+            conn.execute("ALTER TABLE viral_research ADD COLUMN IF NOT EXISTS styles JSONB NOT NULL DEFAULT '{}'")
     with POOL.connection() as conn:      # the same two lines are in database/07_business.sql; here an update needs no extra step
         have = {(r["table_name"], r["column_name"]) for r in conn.execute(
             "SELECT table_name, column_name FROM information_schema.columns WHERE column_name IN ('type_name','requested_type_name')").fetchall()}
@@ -430,7 +470,7 @@ def mismatch(st: dict, text: str, content_type: str = "auto", stage: str = "crea
     if not types:
         return None  # no type to compare with
     other_biz = "other" in types   # "Other" has no word list: only the AI check, from the name of the business
-    if not other_biz and content_type in CHECKED and content_type not in types and content_type not in ANY_TRADE:
+    if not other_biz and content_type in CHECKED and content_type not in topics.related(types) and content_type not in ANY_TRADE:
         return content_type, f"the content type {label(content_type)} was chosen"
     t = _norm(text)
     for b in st.get("others", []):  # the name of another business of the same admin

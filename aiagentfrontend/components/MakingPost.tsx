@@ -65,7 +65,7 @@ export function MakingBar({ jobId, elapsed, usual, waiting, onDone }: { jobId: n
         <Loader2 className="h-5 w-5 animate-spin text-cyan-300" />
         <div>
           <p className="text-sm">{waiting || "The agent is making your post."} <b className="ml-1 text-xl"><Ticking base={elapsed} /></b></p>
-          <p className="text-xs text-violet-200/80">{usual ? `A post like this usually takes about ${clock(usual)}. ` : ""}You can refresh or leave this page, the agent goes on.</p>
+          <p className="text-xs text-violet-200/80">{usual ? `A post like this usually takes about ${clock(usual)}. ` : ""}It is ready or stopped in at most 7 minutes. You can refresh or leave this page, the agent goes on.</p>
         </div>
       </div>
       <CancelPost jobId={jobId} onDone={onDone} />

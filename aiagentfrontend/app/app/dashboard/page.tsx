@@ -39,9 +39,9 @@ const KPIS: { key: keyof Overview["kpi"]; label: string; Icon: LucideIcon; color
   { key: "scheduled", label: "Scheduled Posts", Icon: CalendarClock, color: "#8aa1c4" },
 ];
 const ACTIONS: { label: string; note: string; href: string; Icon: LucideIcon; color: string }[] = [
-  { label: "AI Content Generator", note: "Captions, posts and blogs", href: "/app/content?format=post", Icon: PenLine, color: PAP.teal },
+  { label: "AI Content Generator", note: "Captions, posts and blogs", href: "/app/content", Icon: PenLine, color: PAP.teal },
   { label: "Image Generator", note: "Create images with AI", href: "/app/content?format=image", Icon: ImageIcon, color: PAP.gold },
-  { label: "Video Generator", note: "Reels and short videos", href: "/app/content?format=video", Icon: Clapperboard, color: PAP.blue },
+  { label: "Video Generator", note: "Reels and short videos", href: "/app/content?format=reel", Icon: Clapperboard, color: PAP.blue },
   { label: "Create Workflow", note: "Automate your tasks", href: "/app/workflow", Icon: Network, color: PAP.mint },
   { label: "Schedule Post", note: "Plan on the calendar", href: "/app/calendar", Icon: CalendarDays, color: PAP.amber },
   { label: "Bulk Publish", note: "Publish pending posts", href: "/app/pending", Icon: Send, color: "#8aa1c4" },

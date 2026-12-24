@@ -169,7 +169,7 @@ def post_youtube(p: Post):
     clean = lambda s: re.sub(r"[<>]", "", s or "")
     title = clean(p.job.get("seo_title") or p.caption("youtube"))[:100] or "New video"
     desc = clean(p.caption("youtube"))[:4900]
-    if slideshow and "#shorts" not in desc.lower():
+    if (slideshow or p.job.get("post_format") == "short") and "#shorts" not in desc.lower():
         desc = (desc + " #Shorts")[:4990]
     meta = {
         "snippet": {"title": title, "description": desc,

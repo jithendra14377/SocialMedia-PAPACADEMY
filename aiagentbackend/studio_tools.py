@@ -1,6 +1,8 @@
 """Tools that make the videos better, each switched on by a key in .env. Without a key a tool is simply not offered.
 
-  Voice-over   Google Gemini TTS     free line. Uses GEMINI_API_KEY, or the Gemini key that already writes the texts (LLM_1..3)
+  Voice-over   Google Gemini TTS     free line, all languages. Uses GEMINI_API_KEY, or the Gemini key that already writes the texts (LLM_1..3)
+               Sarvam Bulbul v3      backup for Telugu, Hindi, Tamil, Kannada and English. SARVAM_API_KEY (free start credit, then paid)
+               Cloudflare Aura       backup for English only, with the Cloudflare key of the pictures
   Video        Gemini Omni 1.2 Flash paid. GEMINI_PAID=1
                Seedance 2.5          paid. FAL_KEY (fal.ai)
   Music        ACE-Step 1.5          free on your own computer or server with ACE_STEP_URL, or paid with FAL_KEY
@@ -46,16 +48,50 @@ def fal_ready() -> bool:
 
 
 def voice_ready() -> bool:
-    return bool(gemini_key()) and media.env("VOICE_OVER", "1") == "1"
+    return bool(gemini_key() or media.env("SARVAM_API_KEY")) and media.env("VOICE_OVER", "1") == "1"
+
+
+# The voice languages on the Content page: the user picks one. (name, first and last letter of its own script)
+VOICE_LANGS = {"te": ("Telugu", "\u0c00", "\u0c7f"), "hi": ("Hindi", "\u0900", "\u097f"), "ta": ("Tamil", "\u0b80", "\u0bff"),
+               "kn": ("Kannada", "\u0c80", "\u0cff"), "en": ("English", "a", "z")}
+
+
+def written_in(text: str, lang: str) -> bool:
+    """The words are in the letters of this language. A brand name or two in other letters is fine."""
+    _, a, z = VOICE_LANGS[lang]
+    marks = [c for c in text.lower() if c.isalpha() or c >= "\u0900"]
+    return bool(marks) and sum(a <= c <= z for c in marks) >= 0.6 * len(marks)
 
 
 # ---------------- requests ----------------
 def _google(path: str, body: dict, timeout: int = 600) -> dict:
-    with httpx.Client(timeout=timeout) as c:
+    with httpx.Client(timeout=max(15, min(timeout, run_control.left()))) as c:
         r = c.post(f"{GOOGLE}/{path}", headers={"x-goog-api-key": gemini_key(), **media.UA}, json=body)
     if r.status_code != 200:
         raise media._http_error("google", r)
     return r.json()
+
+
+def look(parts: list, timeout: int = 90, tries: int = 2) -> dict:
+    """Gemini looks at a picture or a video and answers with JSON. When one model is busy or not known, the next one is asked:
+    VIRAL_WATCH_MODEL, then the Gemini models that already write the texts."""
+    models = [media.env("VIRAL_WATCH_MODEL", "gemini-3.8-flash")]
+    for i in range(1, 10):
+        if "generativelanguage.googleapis.com" in media.env(f"LLM_{i}_URL"):
+            models += [m.strip() for m in media.env(f"LLM_{i}_MODEL").split(",")]
+    last = media.MediaError("no model could look at it")
+    for model in [m for m in dict.fromkeys(models) if m][:max(1, tries)]:
+        try:
+            d = _google(f"models/{model}:generateContent", {"contents": [{"role": "user", "parts": parts}],
+                                                            "generationConfig": {"responseMimeType": "application/json"}}, timeout=timeout)
+            text = "".join(p.get("text", "") for p in ((d.get("candidates") or [{}])[0].get("content") or {}).get("parts") or [])
+            got = json.loads(text[text.find("{"):text.rfind("}") + 1])
+            if isinstance(got, dict):
+                return got
+        except Exception as e:
+            print(f"[studio] {model} could not look: {type(e).__name__}: {str(e)[:150]}")
+            last = e
+    raise last
 
 
 def _fal(endpoint: str, body: dict, minutes: int = 20) -> dict:
@@ -96,20 +132,22 @@ def _https(url: str) -> bytes:
 
 
 # ---------------- voice-over ----------------
-def make_voice(text: str, folder):
-    """The narration as a .wav file. Any Indian language works: the voice reads the language of the text."""
+def make_voice(text: str, folder, lang: str = ""):
+    """The narration as a sound file, spoken in the language of the text. lang: the language the user picked, for the accent."""
     text = re.sub(r"[<>\[\]{}]", " ", text or "").strip()[:1500]
     if not text:
         raise media.MediaError("there are no words to speak")
     style = media.env("VOICE_STYLE", "warm, natural and confident, like a real presenter in a short advertisement")
-    models = [m.strip() for m in media.env("VOICE_MODEL", "gemini-3.8-flash-tts,gemini-3.8-flash-lite-tts").split(",") if m.strip()]
+    if lang in VOICE_LANGS:
+        style += f". Native {VOICE_LANGS[lang][0]} speaker from India, clear {VOICE_LANGS[lang][0]} pronunciation"
+    models = [] if not gemini_key() else [m.strip() for m in media.env("VOICE_MODEL", "gemini-3.8-flash-tts,gemini-3.8-flash-lite-tts").split(",") if m.strip()]
     last = None
     for model in models:
         body = {"contents": [{"role": "user", "parts": [{"text": text, "speech_metadata": {"style": style}}]}],
                 "generationConfig": {"responseModalities": ["AUDIO"],
                                      "speechConfig": {"voiceConfig": {"voice": media.env("VOICE_NAME", "Kore")}}}}
         try:
-            d = _google(f"models/{model}:generateContent", body, timeout=120)
+            d = _google(f"models/{model}:generateContent", body, timeout=75)
             parts = (((d.get("candidates") or [{}])[0].get("content") or {}).get("parts")) or []
             got = next((p["inlineData"] for p in parts if p.get("inlineData")), None)
             if not got:
@@ -129,7 +167,57 @@ def make_voice(text: str, folder):
         except Exception as e:
             print(f"[studio] voice {model}: {str(e)[:200]}")
             last = e
+    spoken = next((k for k in ([lang] if lang in VOICE_LANGS else VOICE_LANGS) if written_in(text, k)), "")
+    if spoken and media.env("SARVAM_API_KEY"):
+        try:
+            return _sarvam_voice(text, spoken, folder)
+        except Exception as e:
+            print(f"[studio] voice Sarvam: {str(e)[:200]}")
+            last = last or e
+    if english(text) and media.provider_ready("cloudflare"):       # the last voice speaks English only
+        try:
+            return _cloudflare_voice(text, folder)
+        except Exception as e:
+            print(f"[studio] voice Cloudflare: {str(e)[:200]}")
     raise last or media.MediaError("no voice model")
+
+
+def _sarvam_voice(text: str, lang: str, folder):
+    with httpx.Client(timeout=60) as c:
+        r = c.post("https://api.sarvam.ai/text-to-speech", headers={"api-subscription-key": media.env("SARVAM_API_KEY"), **media.UA},
+                   json={"text": text[:2400], "language_code": f"{lang}-IN", "model": "bulbul:v3", "speaker": media.env("SARVAM_VOICE", "shubh")})
+    if r.status_code != 200:
+        raise media._http_error("sarvam", r)
+    got = (r.json().get("audios") or [""])[0]
+    if len(got) < 1000:
+        raise media.MediaError("the voice came back empty")
+    path = folder / "_voice.wav"
+    path.write_bytes(base64.b64decode(got))
+    return path
+
+
+_ENGLISH = set("the a an and or of in on at to for with from your you we our is are it this that be have get now more all today come make every".split())
+
+
+def english(text: str) -> bool:
+    """True only for plain English: Telugu or Hindi, also in English letters, would sound wrong in an English voice."""
+    w = re.findall(r"[a-z']+", text.lower())
+    return text.replace("₹", "").replace("’", "'").replace("–", "-").replace("—", "-").isascii() and len(w) > 2 \
+        and sum(x in _ENGLISH for x in w) >= 0.2 * len(w)
+
+
+def _cloudflare_voice(text: str, folder):
+    """The backup voice, with the Cloudflare key that also makes the backup pictures. About 1,360 free units for 1,000 letters."""
+    with httpx.Client(timeout=60) as c:
+        r = c.post(media._cf_url("@cf/deepgram/aura-1"), headers={"Authorization": f"Bearer {media.env('CF_API_TOKEN')}", **media.UA},
+                   json={"text": text.replace("₹", "rupees "), "speaker": media.env("CF_VOICE", "asteria"), "encoding": "mp3"})
+    if r.status_code != 200:
+        raise media._http_error("cloudflare", r)
+    if len(r.content) < 1000 or "json" in r.headers.get("content-type", ""):
+        raise media.MediaError("the backup voice came back empty")
+    path = folder / "_voice.mp3"
+    path.write_bytes(r.content)
+    return path
 
 
 # ---------------- video: one request makes several connected scenes ----------------
@@ -170,6 +258,16 @@ def video_seedance(m, prompt, seconds, aspect, look=""):
     d = _fal("bytedance/seedance-2.5/text-to-video", {
         "prompt": prompt, "duration": str(n), "aspect_ratio": "3:4" if aspect == "4:5" else aspect,
         "resolution": media.env("SEEDANCE_RESOLUTION", "720p"), "generate_audio": True})
+    return _https((d.get("video") or {}).get("url"))
+
+
+def video_h3_max(m, prompt, seconds, aspect, first=""):
+    n = max(m["min"], min(m["clip"], int(-(-seconds // 1))))
+    body = {"prompt": prompt, "duration": n, "prompt_expansion_mode": "fast"}        # 768p is its normal size
+    if first:
+        d = _fal("minimax/h3-max/image-to-video", {**body, "image_url": first})
+    else:
+        d = _fal("minimax/h3-max/text-to-video", {**body, "aspect_ratio": "3:4" if aspect == "4:5" else aspect})
     return _https((d.get("video") or {}).get("url"))
 
 
@@ -222,7 +320,7 @@ def _ace_own(words: str, length: int) -> bytes:
                                                  "audio_format": "mp3", "batch_size": 1})
         r.raise_for_status()
         task = (r.json().get("data") or {}).get("task_id")
-        end = time.time() + min(900, max(120, run_control.left()))
+        end = time.time() + min(900, max(20, run_control.left()))
         while task and time.time() < end:
             run_control.pause(3)
             q = c.post(base + "/query_result", json={"task_id_list": [task]})

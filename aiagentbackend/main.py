@@ -20,7 +20,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from psycopg.rows import dict_row
 from psycopg.types.json import Jsonb
 from psycopg_pool import ConnectionPool
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from agent import IMAGE_MIME, PLATFORMS, USE_ATTACHED, brains, model_options, provider_name, settle
 import media
 from media import IMAGE_BY_ID, VIDEO_BY_ID, media_model_options
@@ -541,6 +541,8 @@ def server_integrations():
                   "env": ["HF_TOKEN", "HF_IMAGE_MODEL", "HF_IMAGE_PROVIDER", "HF_VIDEO_MODEL", "HF_VIDEO_PROVIDER"], "key_label": "Hugging Face token"})
     items.append({"key": "agnes", "name": "Agnes AI", "category": "ai", "status": "connected" if _set("AGNES_API_KEY") else "not_connected",
                   "description": "Free real videos, and backup pictures", "env": ["AGNES_API_KEY"], "key_label": "Agnes AI API key"})
+    items.append({"key": "pexels", "name": "Pexels", "category": "ai", "status": "connected" if _set("PEXELS_API_KEY") else "not_connected",
+                  "description": "Free filmed clips, used when no AI video can be made", "env": ["PEXELS_API_KEY"], "key_label": "Pexels API key"})
     items.append({"key": "postgres", "name": "PostgreSQL", "category": "storage", "status": "connected",
                   "description": "Database · users, content and history", "env": ["DATABASE_URL"]})
     items.append({"key": "files", "name": "Server file storage", "category": "storage", "status": "connected",
@@ -689,6 +691,7 @@ def media_plan(body: PlanIn, user=Depends(current_user)):
     p = media.plan_media(body.prompt[:4000], body.post_format)
     return {**p, "video_ready": bool(media.video_chain()) and bool(media.ffmpeg_path()), "image_ready": bool(media.image_chain()),
             "voice_ready": studio_tools.voice_ready(),
+            "voice_langs": [{"key": k, "label": v[0]} for k, v in studio_tools.VOICE_LANGS.items()],
             "max_images": media.MAX_IMAGES, "max_seconds": media.MAX_VIDEO_SECONDS, "min_seconds": media.MIN_VIDEO_SECONDS}
 
 
@@ -702,9 +705,55 @@ def _options(raw: str) -> dict | None:
         return {"images": max(0, min(media.MAX_IMAGES, int(o.get("images") or 0))), "video": bool(o.get("video")),
                 "seconds": int(o.get("seconds") or 0), "aspect": str(o.get("aspect") or ""), "sound": bool(o.get("sound", True)),
                 "edited": bool(o.get("edited")), "track": track if track == "none" or soundbank.known(track) else "",
-                **{k: bool(o[k]) for k in ("voice", "captions") if k in o}, "style": "single" if o.get("style") == "single" else "scenes"}
+                **{k: bool(o[k]) for k in ("voice", "captions") if k in o}, "voice_lang": o["voice_lang"] if o.get("voice_lang") in studio_tools.VOICE_LANGS else "", "style": "single" if o.get("style") == "single" else "scenes"}
     except (ValueError, TypeError, AttributeError):
         raise HTTPException(400, "The image and video choice could not be read. Reload the page.")
+
+
+def _start_job(user: dict, *, instruction: str, prompt: str, content_type: str, model: str, post_format: str, image_model: str, video_model: str, brand_id: str,
+               tpl: int | None, plan: dict, track: str, planned, need_images: int, uploads: list, lessons: list[str] | None = None, recipe: dict | None = None) -> dict:
+    """Saves the new post, takes today's credits and puts it in the line of the agent."""
+    with pool.connection() as conn:
+        # One new post of a user at a time, so two clicks in the same moment cannot both pass the checks below
+        conn.execute("SELECT pg_advisory_xact_lock(7301, %s)", (user["id"],))
+        recent = conn.execute(
+            "SELECT COUNT(*) AS n FROM content_jobs WHERE owner_id=%s AND created_at > clock_timestamp() - INTERVAL '1 hour'",
+            (user["id"],),
+        ).fetchone()["n"]
+        if recent >= 10:
+            raise HTTPException(429, "Too many jobs this hour. Try again later.")
+        # brands.py adds a line with the business name to the saved text, so that line is allowed after the same words
+        twin = conn.execute("SELECT id FROM content_jobs WHERE owner_id=%s AND status='generating' AND created_at > NOW() - "
+                            "INTERVAL '10 minutes' AND post_format=%s AND (instruction=%s OR starts_with(instruction, %s))",
+                            (user["id"], post_format, instruction, instruction + "\nThis post is for ")).fetchone()
+        if twin:      # a double click, or the same request sent again: never pay twice for it
+            raise HTTPException(409, f"The agent is already making this post ({post_code(twin['id'])}). Wait until it is ready.")
+        job = conn.execute(
+            "INSERT INTO content_jobs (owner_id, instruction, brief, status, content_type, model_choice, "
+            "user_prompt, post_format, image_model, video_model, template_id, media_options, scheduled_at, scheduled_platform) "
+            "VALUES (%s,%s,'','generating',%s,%s,%s,%s,%s,%s,%s,%s,%s,%s) RETURNING id",
+            (user["id"], instruction, content_type, model, prompt, post_format, image_model, video_model, tpl,
+             Jsonb({**{k: plan[k] for k in ("images", "video", "seconds", "aspect", "sound", "voice", "captions", "style")}, "track": track, "voice_lang": plan.get("voice_lang", ""),
+                    **({"lessons": lessons} if lessons else {}), **({"recipe": recipe} if recipe else {})}), planned, "all" if planned else None),
+        ).fetchone()
+        daily.reserve(conn, user["id"], user.get("admin_id"), job["id"], need_images, 1 if plan["video"] else 0)   # today's credits
+        audit(conn, user["id"], "job_created", job["id"])
+        if brand_id == "auto":  # one business only: the post is for it, and the agent is told its name and type
+            own = brands.user_brands(conn, user["id"])
+            if len(own) == 1 and business.allowed_brand_ids(conn, user["id"]) is not None:
+                brand_id = str(own[0]["id"])
+        brands.apply_brand_choice(conn, job["id"], user["id"], brand_id)
+
+    if uploads:
+        folder = STORAGE_DIR / "uploads" / f"job_{job['id']}"
+        folder.mkdir(parents=True, exist_ok=True)
+        for i, (ext, data) in enumerate(uploads, 1):
+            (folder / f"attachment_{i}{ext}").write_bytes(data)
+
+    with pool.connection() as conn:     # after the files are saved: a worker may start at once
+        worker.queue_generation(conn, job["id"])
+    worker.WAKE_GEN.set()
+    return {"id": job["id"]}
 
 
 @app.post("/api/jobs")
@@ -719,6 +768,7 @@ async def create_job(
     brand_id: str = Form("auto"),
     template_id: str = Form(""),
     options: str = Form(""),
+    voice_lang: str = Form(""),
     schedule_at: str = Form(""),
     files: list[UploadFile] | None = File(default=None),
     user=Depends(require_user),
@@ -755,6 +805,8 @@ async def create_job(
     # What will be made: the numbers confirmed on screen, else the user's words (media.py)
     opts, words = _options(options), prompt or instruction
     plan = media.plan_media(words, post_format, opts)
+    if not plan.get("voice_lang") and voice_lang in studio_tools.VOICE_LANGS:
+        plan["voice_lang"] = voice_lang
     attached = sum(1 for ext, _ in uploads if ext in IMAGE_MIME)
     need_images = plan["images"]
     if attached and USE_ATTACHED.search(words):      # "use these photos": the user's own pictures cost no credit
@@ -781,46 +833,100 @@ async def create_job(
                              (int(template_id),)).fetchone()
         tpl = t["id"] if t else None
 
+    return await asyncio.to_thread(
+        _start_job, user, instruction=instruction, prompt=prompt, content_type=content_type, model=model, post_format=post_format, image_model=image_model,
+        video_model=video_model, brand_id=brand_id, tpl=tpl, plan=plan, track=(opts or {}).get("track", ""), planned=planned, need_images=need_images, uploads=uploads)
+
+
+class ImproveIn(BaseModel):
+    ids: list[str] = Field(default_factory=list, max_length=10)
+
+
+class RestyleIn(BaseModel):
+    id: str = Field(max_length=10)
+    post_format: str = Field(max_length=20)
+    voice_lang: str = Field("", max_length=5)          # "" = no voice-over
+    seconds: int = 10
+    captions: bool = True
+
+
+@app.post("/api/viral/{job_id}/remake")
+def viral_remake(job_id: int, body: ImproveIn, user=Depends(require_user)):
+    """A better version of the post: the agent makes new text, pictures, video and sound with what was learned from the famous posts.
+    The old post stays as it is."""
+    full, row = _viral_source(job_id, user)
+    chosen = [i for i in row["ideas"] if i.get("id") in set(body.ids)]
+    out = _again(full, user, full["post_format"] or "", full["media_options"] or {}, viral.viral_study.lessons_for(row, chosen))
     with pool.connection() as conn:
-        # One new post of a user at a time, so two clicks in the same moment cannot both pass the checks below
-        conn.execute("SELECT pg_advisory_xact_lock(7301, %s)", (user["id"],))
-        recent = conn.execute(
-            "SELECT COUNT(*) AS n FROM content_jobs WHERE owner_id=%s AND created_at > clock_timestamp() - INTERVAL '1 hour'",
-            (user["id"],),
-        ).fetchone()["n"]
-        if recent >= 10:
-            raise HTTPException(429, "Too many jobs this hour. Try again later.")
-        # brands.py adds a line with the business name to the saved text, so that line is allowed after the same words
-        twin = conn.execute("SELECT id FROM content_jobs WHERE owner_id=%s AND status='generating' AND created_at > NOW() - "
-                            "INTERVAL '10 minutes' AND post_format=%s AND (instruction=%s OR starts_with(instruction, %s))",
-                            (user["id"], post_format, instruction, instruction + "\nThis post is for ")).fetchone()
-        if twin:      # a double click, or the same request sent again: never pay twice for it
-            raise HTTPException(409, f"The agent is already making this post ({post_code(twin['id'])}). Wait until it is ready.")
-        job = conn.execute(
-            "INSERT INTO content_jobs (owner_id, instruction, brief, status, content_type, model_choice, "
-            "user_prompt, post_format, image_model, video_model, template_id, media_options, scheduled_at, scheduled_platform) "
-            "VALUES (%s,%s,'','generating',%s,%s,%s,%s,%s,%s,%s,%s,%s,%s) RETURNING id",
-            (user["id"], instruction, content_type, model, prompt, post_format, image_model, video_model, tpl,
-             Jsonb({**{k: plan[k] for k in ("images", "video", "seconds", "aspect", "sound", "voice", "captions", "style")}, "track": (opts or {}).get("track", "")}), planned, "all" if planned else None),
-        ).fetchone()
-        daily.reserve(conn, user["id"], user.get("admin_id"), job["id"], need_images, 1 if plan["video"] else 0)   # today's credits
-        audit(conn, user["id"], "job_created", job["id"])
-        if brand_id == "auto":  # one business only: the post is for it, and the agent is told its name and type
-            own = brands.user_brands(conn, user["id"])
-            if len(own) == 1 and business.allowed_brand_ids(conn, user["id"]) is not None:
-                brand_id = str(own[0]["id"])
-        brands.apply_brand_choice(conn, job["id"], user["id"], brand_id)
+        audit(conn, user["id"], "viral_remade", out["id"], {"from": job_id, "ids": body.ids})
+    return out
 
-    if uploads:
-        folder = STORAGE_DIR / "uploads" / f"job_{job['id']}"
-        folder.mkdir(parents=True, exist_ok=True)
-        for i, (ext, data) in enumerate(uploads, 1):
-            (folder / f"attachment_{i}{ext}").write_bytes(data)
 
-    with pool.connection() as conn:     # after the files are saved: a worker may start at once
-        worker.queue_generation(conn, job["id"])
-    worker.WAKE_GEN.set()
-    return {"id": job["id"]}
+@app.post("/api/viral/{job_id}/restyle")
+def viral_restyle(job_id: int, body: RestyleIn, user=Depends(require_user)):
+    """A new post about the same subject, made the way ONE famous post is made (viral_style.py). The old post stays as it is."""
+    full, row = _viral_source(job_id, user)
+    idea = next((i for i in row["ideas"] if i.get("id") == body.id), None)
+    style = row["styles"].get(body.id) or {}
+    if not idea or style.get("status") != "ready":
+        raise HTTPException(409, "Wait until the agent has watched this post.")
+    if body.post_format not in ("image", "carousel", "reel", "short", "video"):
+        raise HTTPException(400, "Choose what to make first.")
+    if body.voice_lang and body.voice_lang not in media_langs():
+        raise HTTPException(400, "Choose one of the voice languages in the list.")
+    is_video = body.post_format in ("reel", "short", "video")
+    old = full["media_options"] or {}
+    options = {"images": 0 if is_video else ((int(old.get("images") or 0) if int(old.get("images") or 0) > 1 else 3) if body.post_format == "carousel" else 1), "video": is_video,
+               "seconds": body.seconds, "sound": is_video, "voice": is_video and bool(body.voice_lang), "voice_lang": body.voice_lang, "captions": is_video and body.captions,
+               "style": "scenes", "track": "", "aspect": old.get("aspect") or ""}
+    out = _again(full, user, body.post_format, options, viral.viral_study.lessons_for({}, [idea]), viral.viral_style.recipe_for(style))
+    with pool.connection() as conn:
+        audit(conn, user["id"], "viral_restyled", out["id"], {"from": job_id, "idea": body.id})
+    return out
+
+
+def media_langs() -> dict:
+    import studio_tools
+    return studio_tools.VOICE_LANGS
+
+
+def _viral_source(job_id: int, user: dict) -> tuple[dict, dict]:
+    """The post and its finished viral search, for its author only."""
+    if get_job_or_404(job_id, user)["owner_id"] != user["id"]:
+        raise HTTPException(403, "Only the author can do this.")
+    business.guard_simple(user, "generate")
+    with pool.connection() as conn:
+        full = conn.execute("SELECT * FROM content_jobs WHERE id=%s", (job_id,)).fetchone()
+        row = conn.execute("SELECT status, ideas, study, styles FROM viral_research WHERE job_id=%s", (job_id,)).fetchone()
+    if full["status"] == "generating":
+        raise HTTPException(409, "Wait for the agent to finish first.")
+    if not row or row["status"] != "ready":
+        raise HTTPException(409, "The viral search has not finished yet.")
+    return full, row
+
+
+def _again(full: dict, user: dict, post_format: str, options: dict, lessons: list[str], recipe: dict | None = None) -> dict:
+    """Starts a new post from the words, the attachments and the business of an earlier one."""
+    words = (full["user_prompt"] or "").strip() or full["instruction"]
+    plan = media.plan_media(words, post_format, {**options, "edited": True} if options else None)
+    if options.get("voice_lang"):
+        plan["voice_lang"] = options["voice_lang"]
+    if plan["images"] and not media.image_chain(full["image_model"] or "auto"):
+        raise HTTPException(409, "No image service is ready yet. Please tell your admin.")
+    if plan["video"] and not (media.video_chain(full["video_model"] or "auto") and media.ffmpeg_path()):
+        raise HTTPException(409, "Real AI videos are not switched on yet. Please tell your admin.")
+    instruction = re.sub(r"(Post type chosen on screen: )[^\n]*", lambda m: f"{m[1]}{media.FORMATS.get(post_format, 'Post')}.", full["instruction"])
+    folder = STORAGE_DIR / "uploads" / f"job_{full['id']}"
+    uploads = [(p.suffix.lower(), p.read_bytes()) for p in sorted(folder.iterdir()) if p.is_file()] if folder.is_dir() else []
+    limits.check_can_create(pool, user, new_upload_bytes=sum(len(d) for _, d in uploads), with_video_hint=plan["video"])
+    out = _start_job(user, instruction=instruction, prompt=full["user_prompt"] or "", content_type=full["content_type"], model=full["model_choice"] or "auto",
+                     post_format=post_format, image_model=full["image_model"] or "auto", video_model=full["video_model"] or "auto", brand_id="auto",
+                     tpl=None, plan=plan, track=options.get("track", ""), planned=None, need_images=plan["images"], uploads=uploads, lessons=lessons, recipe=recipe)
+    if full["brand_ids"]:
+        with pool.connection() as conn:
+            conn.execute("UPDATE content_jobs SET brand_ids=%s WHERE id=%s", (full["brand_ids"], out["id"]))
+    return out
+
 
 @app.get("/api/jobs")
 def list_jobs(user=Depends(current_user)):

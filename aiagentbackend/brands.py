@@ -45,6 +45,15 @@ CATEGORY_WORDS = {
     "jobs": "job jobs hiring vacancy vacancies recruitment career careers apply resume interview walk-in",
     "nature": "wildlife nature forest animal animals jungle safari",
 }
+
+
+def _category_words(category: str) -> list[str]:
+    if category in CATEGORY_WORDS:
+        return CATEGORY_WORDS[category].split()
+    from topics import OWN              # the newer types have their words there
+    return sorted(OWN.get(category, set()))
+
+
 GENERIC = {"the", "and", "pvt", "ltd", "private", "limited", "company", "co", "business", "group", "services", "service",
            "india", "solutions", "enterprises", "official", "store", "shop", "my", "our", "for", "of", "new"}
  
@@ -112,7 +121,7 @@ def score(brands: list[dict], job: dict) -> list[tuple[int, dict, list[str]]]:
         k_made = [k for k in kws if k not in k_own and _has(made, k)]
         if k_own or k_made:
             pts += 4 * len(k_own) + 2 * len(k_made); why.append("keywords: " + ", ".join((k_own + k_made)[:3]))
-        words = CATEGORY_WORDS.get(b["category"], "").split()
+        words = _category_words(b["category"])
         c_own = {w for w in words if f" {w} " in own}
         c_made = {w for w in words if w not in c_own and f" {w} " in made}
         if c_own or c_made:

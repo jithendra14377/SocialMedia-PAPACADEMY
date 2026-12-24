@@ -17,7 +17,7 @@ type Risk = { level: "low" | "medium" | "high"; score: number; words: string[]; 
 type Item = {
   id: number; post_code: string; title: string; hashtags: string[]; status: string; flagged: boolean; flag_reason: string | null;
   created_at: string; user_id: number; user_name: string; user_email: string; thumb: number | null; video: number | null; images: number;
-  platforms: string[]; scheduled_platform: string | null; type: string; risk: Risk; tab: string;
+  platforms: string[]; scheduled_platform: string | null; type: string; post_type: string; risk: Risk; tab: string;
 };
 type List = {
   items: Item[]; total: number; page: number; per_page: number;
@@ -101,7 +101,7 @@ export default function ModerationPage() {
                       <div className="text-xs text-violet-200/65">{it.post_code}{it.flagged && <span className="ml-2 text-fuchsia-300">⚑ flagged</span>}</div></div>
                   </div></td>
                   <td><div className="truncate">{it.user_name}</div><div className="truncate text-xs text-violet-200/60">{it.user_email}</div></td>
-                  <td>{title(it.type)}</td>
+                  <td>{it.post_type || title(it.type)}</td>
                   <td><div className="flex gap-1">{(it.platforms.length ? it.platforms : it.scheduled_platform ? [it.scheduled_platform] : []).slice(0, 4).map((p) => <BrandLogo key={p} brand={p} size={20} />)}
                     {!it.platforms.length && !it.scheduled_platform && <span className="text-xs text-violet-200/50">—</span>}</div></td>
                   <td><Badge tone={RISK_TONE[it.risk.level]}>{title(it.risk.level)}{it.risk.score ? ` · ${it.risk.score}` : ""}</Badge></td>

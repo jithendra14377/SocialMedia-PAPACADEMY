@@ -34,13 +34,13 @@ IMAGES = [
     {"id": "huggingface:fibo-2", "model": "briaai/Fibo-2.0-dev", "via": "wavespeed", "path": "bria/fibo-2.0/text-to-image",
      "label": "Fibo 2.0", "note": "Hugging Face · highest rated open picture model there, exact layout and light"},
     {"id": "huggingface:krea-2-turbo", "model": "krea/Krea-2-Turbo", "via": "fal-ai", "path": "fal-ai/krea-2/turbo",
-     "label": "Krea 2 Turbo", "note": "Hugging Face · fast and the cheapest of these"},
+     "label": "Krea 2 Turbo", "note": "Hugging Face · the most natural photographs of people and places, fast and the cheapest of these"},
     {"id": "huggingface:qwen-image-2512", "model": "Qwen/Qwen-Image-2512", "via": "fal-ai", "path": "fal-ai/qwen-image-2512",
      "label": "Qwen-Image 2512", "note": "Hugging Face · free licence, good text in the picture"},
 ]
 VIDEOS = [
     {"id": "huggingface:minimax-h3", "model": "MiniMaxAI/MiniMax-H3", "via": "fal-ai", "path": "minimax/h3/image-to-video",
-     "clip": 15, "min": 5, "audio": True, "multi": True, "still": True, "extra": {"resolution": "768P"},
+     "clip": 15, "min": 5, "audio": True, "multi": True, "still": True, "extra": {"resolution": "768P", "prompt_expansion_mode": "fast"},
      "label": "MiniMax H3", "note": "Hugging Face · best open video model, films a whole script of up to 15 s with its own sound"},
 ]
 # Older models: still possible, but the free services make better results, so these are only a last backup.
@@ -220,7 +220,7 @@ def video(m, prompt, seconds, aspect, first=None):
     body = {**plain, **m.get("extra", {})}
     if task == "text-to-video":
         body["aspect_ratio"] = "9:16" if aspect == "4:5" else aspect
-    d = _run(via, path, [body, plain], 10)
+    d = _run(via, path, [body, plain], 15)       # the time of the post (run_control) ends it earlier
     url = (d.get("outputs") or [None])[0] if via == "wavespeed" else (d.get("video") or {}).get("url")
     if not str(url or "").startswith("https://"):
         print(f"[media] huggingface answered without a video: {json.dumps(d)[:300]}")

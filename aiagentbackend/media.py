@@ -12,6 +12,7 @@ The text models (Gemini, Groq, Grok ...) are NOT used here. They only write the 
 description, hashtags, captions and the scene prompts.
 """
 import base64, io, json, math, os, re, shutil, subprocess, tempfile, threading, time
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from urllib.parse import urlparse
 
@@ -298,6 +299,8 @@ def plan_media(text: str, fmt: str = "", options: dict | None = None) -> dict:
     for k in ("voice", "captions"):
         if k in options:
             plan[k] = video and bool(options[k]) and (k != "voice" or want)
+    if options.get("voice_lang"):
+        plan["voice_lang"] = str(options["voice_lang"])
     if options.get("style") in ("scenes", "single"):
         plan["style"] = options["style"]
     track = str(options.get("track") or "")
@@ -342,8 +345,12 @@ VIDEO_MODELS = [
      "size": "1080P", "paid": True, "text_only": True, "label": "Agnes Video 3.0 Preview (1080p)", "note": "Agnes AI · paid, best quality"},
     {"id": "google:omni-1.2-flash", "provider": "google", "model": "gemini-omni-1.2-flash", "clip": 15, "min": 3, "audio": True, "paid": True,
      "multi": True, "label": "Gemini Omni 1.2 Flash", "note": "Google · paid, follows a script closely, cuts between scenes itself"},
+    {"id": "fal:h3-max", "provider": "fal", "model": "h3-max", "clip": 15, "min": 5, "audio": True, "paid": True, "multi": True, "still": True,
+     "label": "MiniMax H3 Max", "note": "fal.ai · paid, the fastest: a video in less than a minute, films a whole script of up to 15 s"},
     {"id": "fal:seedance-2.5", "provider": "fal", "model": "seedance-2.5", "clip": 30, "min": 4, "audio": True, "paid": True,
      "multi": True, "label": "Seedance 2.5", "note": "fal.ai · paid, top quality, up to 30 s with several scenes, most expensive"},
+    {"id": "pexels:footage", "provider": "pexels", "model": "footage", "clip": 60, "min": 1,
+     "label": "Real filmed clips", "note": "Pexels · free and fast, clips filmed by real people, not your own product or place"},
     {"id": "slideshow", "provider": "slideshow", "model": "ffmpeg", "clip": 999,
      "label": "Picture video", "note": "Free · NOT a real video: Cloudflare pictures with a slow zoom"},
 ]
@@ -356,6 +363,8 @@ def provider_ready(provider):
         return bool(env("CF_ACCOUNT_ID") and env("CF_API_TOKEN"))
     if provider == "agnes":
         return bool(env("AGNES_API_KEY"))
+    if provider == "pexels":
+        return bool(env("PEXELS_API_KEY") and ffmpeg_path())
     if provider == "slideshow":
         return bool(ffmpeg_path())
     if provider == "huggingface":
@@ -393,7 +402,7 @@ def media_model_options():
 # the paid videos come first. Seedance is expensive, so it is used only when a user or the Super Admin picks it. The Super Admin can change the order on
 # Super Admin > Limits and Credits (system settings "media").
 # With HF_IMAGE_MODEL / HF_VIDEO_MODEL in .env that Hugging Face model comes before all of them (huggingface.py).
-# The picture video is used only when the user picks it, or as a backup with VIDEO_SLIDESHOW_FALLBACK=1 in .env.
+# The picture video is used when the user picks it, or as the last spare when no real video is ready in time (VIDEO_SLIDESHOW_FALLBACK=0 switches that off).
 AUTO_IMAGE = ["agnes:image-2.5-flash", "cloudflare:flux-2-klein-4b", "cloudflare:flux-1-schnell", "cloudflare:flux-2-klein-9b",
               "cloudflare:phoenix-1.0"]
 AUTO_VIDEO = ["google:omni-1.2-flash", "agnes:video-3.0-preview", "agnes:video-2.5", "agnes:video-2.5-flash"]
@@ -415,9 +424,12 @@ def _chain(kind, choice):
     by_id = IMAGE_BY_ID if kind == "image" else VIDEO_BY_ID
     chain = [by_id[choice]] if choice and choice != "auto" and choice in by_id else []
     chain += [by_id[i] for i in auto_order(kind) if by_id[i] not in chain]
-    if kind == "video" and env("VIDEO_SLIDESHOW_FALLBACK") == "1" and by_id["slideshow"] not in chain:
-        chain.append(by_id["slideshow"])
-    return [m for m in chain if _ready(m)]
+    if kind == "video" and by_id["pexels:footage"] not in chain:      # when no AI video can be made
+        chain.append(by_id["pexels:footage"])
+    chain = [m for m in chain if _ready(m)]
+    if kind == "video" and chain and env("VIDEO_SLIDESHOW_FALLBACK", "1") == "1" and by_id["slideshow"] not in chain and _ready(by_id["slideshow"]) and image_chain():
+        chain.append(by_id["slideshow"])          # only a spare behind a real video service, never the reason why video is offered
+    return chain
 
 
 def image_chain(choice="auto"):
@@ -444,7 +456,7 @@ class TooSlow(MediaError):
     """The time for this service is over: do not start the same thing again."""
 
 
-SERVICE = {"huggingface": "Hugging Face", "cloudflare": "Cloudflare", "agnes": "Agnes AI", "freesound": "Freesound", "google": "Google", "fal": "fal.ai"}
+SERVICE = {"huggingface": "Hugging Face", "cloudflare": "Cloudflare", "agnes": "Agnes AI", "freesound": "Freesound", "google": "Google", "fal": "fal.ai", "pexels": "Pexels", "sarvam": "Sarvam AI"}
 
 
 def _http_error(name, r):
@@ -549,9 +561,10 @@ def first_frame(prompt, ratio, refs=(), same=False):
     Returns the picture's web address, or "" when it could not be made (then the video is made from the words only)."""
     if env("VIDEO_FIRST_FRAME", "1") != "1":
         return ""
+    import real_look
     try:
         d = _agnes_picture(IMAGE_BY_ID["agnes:image-2.5-flash"], ("Keep the same people, product, clothes, place and colours as in the reference picture, but show a new camera shot: "
-                                                                      if same else "Opening frame of a video, sharp and photographic: ") + prompt, ratio, "2K", refs)
+                                                                      if same else "The first frame of a video. ") + real_look.photo(prompt), ratio, "2K", refs)
         url = ((d.get("data") or [{}])[0] or {}).get("url") or ""
         return url if url.startswith("https://") else ""
     except Exception as e:
@@ -582,7 +595,7 @@ def _agnes_clip(m, prompt, n, ratio, frame):
     with run_control.turn(AGNES_VIDEO) as mine:      # only the start waits in line, so the next scene starts while this one is filmed
         if not mine:
             raise TooSlow("Agnes AI is very busy right now, so the video took too long.")
-        job = _agnes("POST", "/v1/videos", wait=600, body=body)
+        job = _agnes("POST", "/v1/videos", wait=run_control.left(), body=body)
     vid = job.get("video_id") or job.get("id")
     if not vid:
         raise MediaError("Agnes AI did not start the video.")
@@ -639,6 +652,8 @@ def video_google(m, prompt, seconds, aspect, first=None):
 
 def video_fal(m, prompt, seconds, aspect, first=None):
     import studio_tools
+    if m["model"] == "h3-max":
+        return studio_tools.video_h3_max(m, prompt, seconds, aspect, opening(m, prompt, aspect) if first is None else first)
     return studio_tools.video_seedance(m, prompt, seconds, aspect)
 
 
@@ -659,7 +674,7 @@ def opening(m, prompt, aspect, refs=(), before=""):
         return ""
     import huggingface
     words = ("Keep the same people, product, clothes, place and colours as in the reference picture, but show a new camera shot: " if before
-             else "Opening frame of a video, sharp and photographic: ") + prompt
+             else "The first frame of a video. ") + prompt
     try:
         return huggingface.as_text(make_image(words, aspect, refs=[before] if before else refs, size=VIDEO_SIZE.get(aspect))[0])
     except Exception as e:
@@ -691,9 +706,45 @@ def to_jpeg(raw, aspect, size=None):
     return out.getvalue()
 
 
+def _photo_first(chain, choice):
+    """For photographs the Hugging Face model with the most natural people and light goes first; the poster model of .env stays behind it.
+    Not when the user picked a model or the Super Admin set an order."""
+    import huggingface
+    import real_look
+    first = IMAGE_BY_ID.get(env("PHOTO_IMAGE_MODEL", "huggingface:krea-2-turbo"))
+    # Ideogram is made for posters and words in the picture. Any other model that the owner put into .env stays first
+    poster = huggingface.FIRST["image"] == ["huggingface:ideogram-4"] or env("PHOTO_IMAGE_MODEL")
+    if not first or real_look.DRAWN.get() or (choice and choice != "auto") or not poster or not huggingface.FIRST["image"] or not _ready(first):
+        return chain
+    try:
+        if ORDER["image"] and ORDER["image"]():
+            return chain
+    except Exception:
+        pass
+    return [first] + [m for m in chain if m["id"] != first["id"]]
+
+
 def make_image(prompt, aspect="1:1", choice="auto", refs=(), size=None):
-    """Returns (jpeg_bytes, model_id). Tries the chosen model, then the backups. refs = the user's own product pictures."""
-    chain = image_chain(choice)
+    """Returns (jpeg_bytes, model_id). A picture that looks drawn or shows the wrong thing is made once more, and the better one is used."""
+    import real_look
+    data, model = _make_image(real_look.photo(prompt), aspect, choice, refs, size)
+    if not real_look.can_check() or run_control.left() < 150:
+        return data, model
+    seen = real_look.check(data, prompt)
+    if not seen or seen["score"] >= real_look.GOOD or run_control.left() < 130:
+        return data, model
+    print(f"[look] {model}: {seen['score']:g} of 10, made again ({seen['flaw']})")
+    try:
+        again, model2 = _make_image(real_look.photo(prompt) + (f" Take special care of this: {seen['flaw']}." if seen["flaw"] else ""), aspect, choice, refs, size)
+    except MediaError:
+        return data, model
+    new = real_look.check(again, prompt)
+    return (again, model2) if not new or new["score"] >= seen["score"] else (data, model)
+
+
+def _make_image(prompt, aspect="1:1", choice="auto", refs=(), size=None):
+    """Tries the chosen model, then the backups. refs = the user's own product pictures."""
+    chain = _photo_first(image_chain(choice), choice)
     if not chain:
         raise MediaError("No picture service is ready. The owner must add the Cloudflare keys or AGNES_API_KEY to .env")
     if refs:                                     # only Agnes AI can look at the attached product picture
@@ -819,8 +870,9 @@ def slideshow_clips(image_paths, captions, seconds, aspect, folder):
     W, H = VIDEO_SIZE.get(aspect, (1080, 1080))
     per = max(1.0, seconds / max(1, len(image_paths)))
     frames = int(per * 25)
-    clips = []
-    for i, p in enumerate(image_paths):
+
+    def one(job):
+        i, p = job
         frame = _caption(cover(Image.open(p).convert("RGB"), (W, H)), captions[i] if i < len(captions) else "")
         png = folder / f"_slide_{i + 1}.png"
         frame.save(png)
@@ -829,20 +881,33 @@ def slideshow_clips(image_paths, captions, seconds, aspect, folder):
         vf = (f"scale={W * 2}:{H * 2},zoompan=z={zoom}:x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':d={frames}:s={W}x{H}:fps=25,"
               "format=yuv420p")
         _run([ffmpeg_path(), "-y", "-hide_banner", "-i", str(png), "-vf", vf, "-frames:v", str(frames),
-              "-c:v", "libx264", "-pix_fmt", "yuv420p", str(clip)], timeout=300)
+              "-c:v", "libx264", "-preset", "veryfast", "-pix_fmt", "yuv420p", str(clip)], timeout=300)
         png.unlink(missing_ok=True)
-        clips.append(clip)
+        return clip
+    with ThreadPoolExecutor(max_workers=3) as pool:
+        clips = list(pool.map(run_control.carry(one), enumerate(image_paths)))
     return clips
 
 
-VIDEO_MINUTES = 12               # the longest time for one video service, then the next one is tried
+# How the time of one post is used (run_control.GENERATION_MINUTES, 7 minutes):
+#   the first video service starts at once; when it is not ready after SECOND_SERVICE seconds, the next free one films the same
+#   script next to it and the first finished video is taken; near the end a quick video (filmed clips or moving pictures) is made as
+#   a spare, so the user gets a result in time.
+SECOND_SERVICE = 75
+FREE_SERVICES = {"agnes"}
+QUICK = {"pexels", "slideshow"}
+
+
+def quick_seconds(seconds):
+    """How long the spare video needs, a slow computer included."""
+    return 80 + 1.5 * seconds
 
 
 def make_video(shots, seconds, aspect, choice, folder, image_paths=(), captions=(), log=print, keep_sound=False,
                scenes=None, lens=None, refs=(), subtitles=True, extra=""):
     """Makes ONE video of exactly `seconds` seconds from the shot descriptions.
     With two or more `scenes` (and their lengths `lens`) it is filmed scene by scene and edited, see director.py.
-    Clips are made until they cover the length, then joined and cut. Returns (path, model_id, clips_used)."""
+    image_paths: the pictures of the post, or a function that gives them. Returns (path, model_id, clips_used, seconds)."""
     if not ffmpeg_path():
         raise MediaError("ffmpeg is not installed, so clips can't be joined. Install it and set FFMPEG_PATH in .env")
     chain = video_chain(choice)
@@ -852,71 +917,139 @@ def make_video(shots, seconds, aspect, choice, folder, image_paths=(), captions=
     folder.mkdir(parents=True, exist_ok=True)
     out = folder / "video_1.mp4"
     shots = [s.strip() for s in shots if s and s.strip()] or ["A cinematic shot of the subject"]
-    errors, dead = [], set()
-    for m in chain:
-        if m["provider"] in dead:
-            continue
-        run_control.check()
-        if errors and run_control.left() < 60:       # no time for one more service
-            break
-        tmp = Path(tempfile.mkdtemp(prefix="clips_", dir=folder))
-        try:
-            if m["provider"] == "slideshow":
-                frames, caps = list(image_paths), list(captions)
-                if len(frames) < 2:
-                    # Not enough post pictures (for example a video-only reel): draw one scene per shot with
-                    # Cloudflare. These frames are only used inside the video, not added as post pictures.
-                    want = max(2, min(6, math.ceil(seconds / 4)))
-                    frames, caps = frames[:1], caps[:1]
-                    for k in range(want - len(frames)):
-                        jpg, _ = make_image(shots[k % len(shots)], "1:1" if aspect == "1:1" else ("16:9" if aspect == "16:9" else "4:5"))
-                        f = tmp / f"frame_{k + 1}.jpg"
-                        f.write_bytes(jpg)
-                        frames.append(f)
-                        caps.append("")
-                clips = slideshow_clips(frames, caps, seconds, aspect, tmp)
-            elif scenes and len(scenes) > 1:
-                import director
-                with run_control.limit(VIDEO_MINUTES):
-                    got = director.make_clips(m, VIDEO_FUNCS[m["provider"]], scenes, lens, aspect, tmp, refs, extra, log)
-                length = director.edit(got, scenes, lens, seconds, aspect, out, subtitles)
-                return out, m["id"], len(got), round(length, 1)
-            else:
-                clips, have, i = [], 0.0, 0
-                max_clips = min(12, int(math.ceil(seconds / max(2, m["clip"] - 1))) + 2)
-                while have < seconds - 0.3 and len(clips) < max_clips:
-                    left = seconds - have
-                    prompt = shots[i % len(shots)]
-                    if i >= len(shots):
-                        prompt += ", continuing the same scene from a different camera angle"
-                    log(f"[media] {m['id']} clip {i + 1}: {prompt[:80]}")
-                    with run_control.limit(VIDEO_MINUTES):
-                        raw = VIDEO_FUNCS[m["provider"]](m, prompt, left, aspect, opening(m, prompt, aspect, refs) if refs else None)
+    waiting = [m for m in chain if m["provider"] != "pexels" or not refs or choice == m["id"]]      # the user's own product must be in the video
+    running, errors, dead, spare, last_start = [], [], set(), None, 0.0
+
+    def begin(m):
+        mine = [dict(s) for s in scenes] if scenes else None
+        log(f"[media] video {m['id']} starts, {run_control.left():.0f} s left")
+        running.append((m, run_control.Branch(lambda: _one_video(m, shots, seconds, aspect, folder, image_paths, captions, log, keep_sound,
+                                                                 mine, lens, refs, subtitles, extra))))
+
+    def take(got):
+        for _, b in running:
+            b.stop()
+        path, model_id, n, length, credit = got
+        path.replace(out)
+        shutil.rmtree(path.parent, ignore_errors=True)
+        if credit and scenes:
+            scenes[0]["credit"] = credit
+        return out, model_id, n, length
+
+    try:
+        while True:
+            for m, b in list(running):
+                if not b.done.is_set():
+                    continue
+                running.remove((m, b))
+                if b.error is None:
+                    if m["provider"] in QUICK and any(x["provider"] not in QUICK for x, _ in running) and run_control.left() > 12:
+                        spare = b.result             # a filmed video may still arrive in the last seconds
+                        continue
+                    return take(b.result)
+                print(f"[media] video {m['id']} failed: {str(b.error)[:300]}")
+                errors.append(say(b.error))
+                if isinstance(b.error, KeyProblem):
+                    dead.add(m["provider"])
+            waiting = [m for m in waiting if m["provider"] not in dead]
+            left, quick = run_control.left(), next((m for m in waiting if m["provider"] in QUICK), None)
+            slow = [x for x, _ in running if x["provider"] not in QUICK]
+            if spare and (not slow or left < 12):
+                return take(spare)
+            nxt = None
+            if quick and left < quick_seconds(seconds) and not spare and len(slow) == len(running):
+                nxt = quick                          # the time is nearly over
+            elif not running and waiting:
+                nxt = waiting[0]
+            elif waiting and waiting[0]["provider"] in FREE_SERVICES and time.monotonic() - last_start > SECOND_SERVICE \
+                    and left > quick_seconds(seconds) + 60 and waiting[0]["provider"] not in {x["provider"] for x in slow}:
+                nxt = waiting[0]
+            if nxt and (left > 15 or not errors):
+                waiting.remove(nxt)
+                begin(nxt)
+                last_start = time.monotonic()
+            elif not running or left <= 0:
+                raise MediaError(" ".join(dict.fromkeys(errors)) or f"The video services were too slow today. A post is stopped after {run_control.minutes():g} minutes. Please run it again.")
+            run_control.pause(0.3)
+    finally:
+        for _, b in running:
+            b.stop()
+
+
+def _one_video(m, shots, seconds, aspect, folder, image_paths, captions, log, keep_sound, scenes, lens, refs, subtitles, extra):
+    """The video from one service: (file, model id, clips, seconds, credit)."""
+    import director
+    tmp = Path(tempfile.mkdtemp(prefix="clips_", dir=folder))
+    done = False
+    try:
+        out = tmp / "ready.mp4"
+        filming = lambda: run_control.limit(max(5, run_control.left() - 12 - 0.5 * seconds) / 60)       # the rest is for the edit
+        if m["provider"] == "slideshow":
+            pictures = list(image_paths() if callable(image_paths) else image_paths)
+            story = (scenes or [{"shot": s, "text": ""} for s in shots])[:6]
+            if len(story) < 2:
+                story = (story * 3)[:max(2, min(3, math.ceil(seconds / 4)))]
+            each = [seconds / len(story)] * len(story)
+
+            def draw(k):
+                if k < len(pictures):
+                    return pictures[k]
+                shape = {"1:1": "1:1", "16:9": "16:9"}.get(aspect, "4:5")
+                f = tmp / f"frame_{k + 1}.jpg"
+                f.write_bytes(make_image(story[k]["shot"] + (extra if scenes else ""), shape)[0])
+                return f
+            with ThreadPoolExecutor(3) as pool:
+                frames = list(pool.map(run_control.carry(draw), range(len(story))))
+            clips = slideshow_clips(frames, [], (each[0] + director.CROSS) * len(frames), aspect, tmp)
+            words = [{"text": s.get("text") or (captions[i] if not scenes and i < len(captions) else "")} for i, s in enumerate(story)]
+            length, n = director.edit([(c, each[i], [i]) for i, c in enumerate(clips)], words, each, seconds, aspect, out, subtitles), len(clips)
+        elif m["provider"] == "pexels":
+            import stock
+            scenes = scenes or [{"shot": shots[0], "text": ""}]
+            lens = lens or [seconds / len(scenes)] * len(scenes)
+            got, people = stock.make_clips(scenes, lens, aspect, tmp, log)
+            length = director.edit(got, scenes, lens, seconds, aspect, out, subtitles, own_sound=False)
+            done = True
+            return out, m["id"], len(got), round(length, 1), "Clips from Pexels.com" + (" by " + ", ".join(people) if people else "")
+        elif scenes and len(scenes) > 1:
+            with filming():
+                got = director.make_clips(m, VIDEO_FUNCS[m["provider"]], scenes, lens, aspect, tmp, refs, extra, log)
+            length, n = director.edit(got, scenes, lens, seconds, aspect, out, subtitles), len(got)
+        else:
+            clips, have, i = [], 0.0, 0
+            max_clips = min(12, int(math.ceil(seconds / max(2, m["clip"] - 1))) + 2)
+            while have < seconds - 0.3 and len(clips) < max_clips:
+                prompt = shots[i % len(shots)]
+                if i >= len(shots):
+                    prompt += ", continuing the same scene from a different camera angle"
+                log(f"[media] {m['id']} clip {i + 1}: {prompt[:80]}")
+                try:
+                    with filming():
+                        raw = VIDEO_FUNCS[m["provider"]](m, prompt, seconds - have, aspect, opening(m, prompt, aspect, refs) if refs else None)
                     if not raw or len(raw) < 5000:
                         raise MediaError("the clip came back empty")
-                    path = tmp / f"clip_{i + 1}.mp4"
-                    path.write_bytes(raw)
-                    have += clip_seconds(path)
-                    clips.append(path)
-                    i += 1
-                if have < seconds * 0.6:
-                    log(f"[media] clips only cover {have:.1f}s of {seconds}s; the last frame is held for the rest")
-            if scenes and subtitles and scenes[0].get("text") and m["provider"] != "slideshow":     # one scene: the same edit, for its words on screen
-                import director
+                except MediaError:
+                    if have < seconds * 0.6:
+                        raise
+                    break                            # most of the video is there: the last picture is held for the rest
+                path = tmp / f"clip_{i + 1}.mp4"
+                path.write_bytes(raw)
+                have += clip_seconds(path)
+                clips.append(path)
+                i += 1
+            n = len(clips)
+            if scenes and subtitles and scenes[0].get("text"):     # one scene: the same edit, for its words on screen
                 raw_out = tmp / "one.mp4"
                 join_clips(clips, seconds, aspect, raw_out, keep_sound=keep_sound and bool(m.get("audio")))
                 length = director.edit([(raw_out, seconds, [0])], scenes[:1], [seconds], seconds, aspect, out, True)
-                return out, m["id"], len(clips), round(length, 1)
-            length = join_clips(clips, seconds, aspect, out, keep_sound=keep_sound and bool(m.get("audio")))
-            return out, m["id"], len(clips), round(length, 1)
-        except Exception as e:
-            print(f"[media] video {m['id']} failed: {str(e)[:300]}")
-            errors.append(say(e))
-            if isinstance(e, KeyProblem):
-                dead.add(m["provider"])
-        finally:
+            else:
+                length = join_clips(clips, seconds, aspect, out, keep_sound=keep_sound and bool(m.get("audio")))
+        run_control.check()
+        done = True
+        return out, m["id"], n, round(length, 1), ""
+    finally:
+        if not done:
             shutil.rmtree(tmp, ignore_errors=True)
-    raise MediaError(" ".join(dict.fromkeys(errors)))
 
 
 def pictures_video(paths, folder, content_type="", topic=""):

@@ -6,7 +6,7 @@ import { api } from "@/lib/api";
 import type { PostType } from "@/lib/postTypes";
 import { newPostForm, type Kit } from "./ContentExtras";
 import { Dialog } from "./Dialog";
-import { MediaPlan, type Plan } from "./MediaPlan";
+import { MediaPlan, needsVoiceLanguage, type Plan } from "./MediaPlan";
 import { PostTypePicker } from "./PostTypePicker";
 
 export const PLACES = [["all", "All my accounts"], ["instagram", "Instagram"], ["facebook", "Facebook"], ["youtube", "YouTube"], ["linkedin", "LinkedIn"], ["x", "X (Twitter)"], ["tiktok", "TikTok"]] as const;
@@ -74,7 +74,7 @@ export function PlanDialog({ day, posts, kit, first, onClose, onDone }: {
             <textarea autoFocus value={prompt} onChange={(e) => setPrompt(e.target.value)} rows={3} maxLength={4000} placeholder="Example: our weekend offer on villas" className="sf-input mt-1 w-full" />
           </label>
           <div className="mt-3"><PostTypePicker value={format} onChange={setFormat} /></div>
-          <MediaPlan prompt={prompt} format={format} plan={plan} onPlan={setPlan} />
+          <MediaPlan prompt={prompt} format={format} contentType="auto" plan={plan} onPlan={setPlan} />
         </>
       )}
       <div className="mt-4 grid gap-3 sm:grid-cols-3">
@@ -87,8 +87,8 @@ export function PlanDialog({ day, posts, kit, first, onClose, onDone }: {
       {err && <p role="alert" className="mt-3 rounded-lg bg-red-500/15 px-3 py-2 text-sm text-red-300">{err}</p>}
       <div className="mt-5 flex justify-end gap-2">
         <button type="button" onClick={onClose} className="rounded-xl border border-violet-400/40 px-4 py-2 text-sm hover:bg-white/10">Cancel</button>
-        <button type="button" onClick={save} disabled={busy || (mode === "old" ? !id : !format || prompt.trim().length < 5)} className="sf-btn flex items-center gap-2 px-5 py-2 text-sm">
-          {mode === "old" ? <CalendarDays className="h-4 w-4" /> : <Plus className="h-4 w-4" />} {busy ? "Saving…" : mode === "old" ? "Schedule this post" : "Make and schedule"}
+        <button type="button" onClick={save} disabled={busy || (mode === "old" ? !id : !format || prompt.trim().length < 5 || needsVoiceLanguage(plan))} className="sf-btn flex items-center gap-2 px-5 py-2 text-sm">
+          {mode === "old" ? <CalendarDays className="h-4 w-4" /> : <Plus className="h-4 w-4" />} {busy ? "Saving…" : mode === "old" ? "Schedule this post" : needsVoiceLanguage(plan) ? "Choose the voice language" : "Make and schedule"}
         </button>
       </div>
     </Dialog>

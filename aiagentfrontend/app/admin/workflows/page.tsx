@@ -1,6 +1,7 @@
 "use client";
 // Workflows (Templates) (design image 11). Users see active templates on their Home page and start content from them.
 // "Runs" are content jobs created from a template (content_jobs.template_id).
+import { POST_TYPES } from "@/lib/postTypes";
 import { useEffect, useState } from "react";
 import { ArrowRight, Clock, Copy, Layers, Pencil, PlayCircle, Plus, Search, Star, Trash2, Users, Workflow } from "lucide-react";
 import {
@@ -20,7 +21,6 @@ type Data = {
   series: { runs: number[] }; labels: string[];
 };
 const CATS = ["content", "video", "automation", "social"];
-const FORMATS = ["post", "image", "video", "reel", "carousel"];
  
 export default function TemplatesPage() {
   const flash = useFlash();
@@ -112,7 +112,7 @@ function Editor({ tpl, onClose, onSaved, flash }: { tpl: Tpl | null; onClose: ()
   const [f, setF] = useState({
     name: tpl?.name ?? "", description: tpl?.description ?? "", category: tpl?.category ?? "content", platforms: tpl?.platforms ?? ["instagram"],
     steps: (tpl?.steps ?? ["Input", "AI Generate", "Schedule", "Publish"]).join(", "), content_type: tpl?.content_type ?? "auto",
-    post_format: tpl?.post_format ?? "post", prompt_template: tpl?.prompt_template ?? "", tags: (tpl?.tags ?? []).join(", "),
+    post_format: tpl?.post_format ?? "image", prompt_template: tpl?.prompt_template ?? "", tags: (tpl?.tags ?? []).join(", "),
     status: tpl?.status ?? "active", is_popular: tpl?.is_popular ?? false,
   });
   const [busy, setBusy] = useState(false);
@@ -132,7 +132,7 @@ function Editor({ tpl, onClose, onSaved, flash }: { tpl: Tpl | null; onClose: ()
           <Field label="Description"><textarea className="sf-input" rows={3} value={f.description} onChange={(e) => setF({ ...f, description: e.target.value })} /></Field>
           <div className="grid grid-cols-2 gap-3">
             <Field label="Category"><select className="sf-input" value={f.category} onChange={(e) => setF({ ...f, category: e.target.value })}>{CATS.map((c) => <option key={c} value={c}>{title(c)}</option>)}</select></Field>
-            <Field label="Output"><select className="sf-input" value={f.post_format} onChange={(e) => setF({ ...f, post_format: e.target.value })}>{FORMATS.map((c) => <option key={c} value={c}>{title(c)}</option>)}</select></Field>
+            <Field label="Post type"><select className="sf-input" value={f.post_format} onChange={(e) => setF({ ...f, post_format: e.target.value })}>{POST_TYPES.map((c) => <option key={c.key} value={c.key}>{c.label}</option>)}</select></Field>
           </div>
           <Field label="Flow steps" hint="Comma separated, shown as the workflow path."><input className="sf-input" value={f.steps} onChange={(e) => setF({ ...f, steps: e.target.value })} /></Field>
           <Field label="Tags" hint="Comma separated."><input className="sf-input" value={f.tags} onChange={(e) => setF({ ...f, tags: e.target.value })} /></Field>

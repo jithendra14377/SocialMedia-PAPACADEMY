@@ -1,7 +1,7 @@
 """Background music and sound effects for the videos.
 
 Everything here works without a key, without the internet and without a daily limit:
-  audio/music     12 tracks that ship with the app
+  audio/music     164 tracks that ship with the app, sorted by content type in music_tracks.py
   audio/effects   26 sound effects that ship with the app
   storage/music   the owner's own tracks (or the folder in MUSIC_LIBRARY_DIR); they are offered in the same list
 """
@@ -11,33 +11,21 @@ from pathlib import Path
 
 from fastapi import APIRouter, Depends, HTTPException
 from fastapi.responses import FileResponse
+from pydantic import BaseModel, Field
+
+import topics
+from content_types import CONTENT_TYPES
+from music_tracks import TRACKS
 
 HERE = Path(__file__).resolve().parent
 AUDIO_EXT = (".mp3", ".wav", ".m4a", ".aac", ".ogg")
 
-# file name: (name on screen, words that point to it)
-TRACKS = {
-    "upbeat-corporate": ("Upbeat corporate", "upbeat corporate business motivational optimistic inspiring company office success hiring job jobs "
-                                             "career professional marketing launch offer property estate apartment"),
-    "calm-guitar": ("Calm guitar", "calm acoustic guitar soft gentle warm family home nature morning village organic countryside"),
-    "festive-indian": ("Festive Indian", "festive festival indian traditional sitar shehnai tabla dhol wedding celebration diwali deepavali sankranti "
-                                         "sankranthi ugadi dasara dussehra holi navratri ethnic bollywood classical telugu saree"),
-    "peaceful-flute": ("Peaceful flute", "peaceful flute devotional temple spiritual meditation prayer yoga bhakti serene healing wellness spa bansuri "
-                                         "ambient clinic hospital"),
-    "cinematic": ("Cinematic", "cinematic epic dramatic orchestral powerful trailer tense intense hunt hunting chase wildlife safari adventure heroic grand"),
-    "happy-playful": ("Happy and playful", "happy playful fun kids children cheerful cute funny ukulele whistle school birthday cartoon toys bright"),
-    "soft-piano": ("Soft piano", "piano emotional romantic elegant luxury love sad tender graceful beautiful jewellery villa premium bridal touching"),
-    "energetic": ("Energetic", "energetic energy electronic dance edm gym workout fitness sports party fast rock beat pumping club hype"),
-    "chill-lofi": ("Chill lo-fi", "chill lofi hop relaxed mellow cool stylish fashion lifestyle urban smooth trendy beauty salon groovy study"),
-    "cafe-jazz": ("Cafe jazz", "jazz cafe coffee restaurant food dining bakery kitchen cooking tea breakfast lunch dinner swing bistro dish recipe"),
-    "tropical-travel": ("Tropical travel", "tropical travel summer beach holiday vacation trip tour island resort sunny hills marimba reggae ocean"),
-    "modern-tech": ("Modern tech", "modern technology tech digital innovation futuristic software app startup minimal synth coding course python ai data science "
-                                   "electronics gadget"),
-}
-FOR_TYPE = {"real_estate": "upbeat-corporate", "food": "cafe-jazz", "education": "modern-tech", "fashion": "chill-lofi", "fitness": "energetic",
-            "tech": "modern-tech", "travel": "tropical-travel", "product": "upbeat-corporate", "events": "festive-indian", "jobs": "upbeat-corporate",
-            "nature": "cinematic", "illustration": "happy-playful"}
 IGNORE = {"music", "background", "track", "song", "sound", "with", "and", "the", "for", "light", "video", "our", "your"}
+
+
+class MusicIn(BaseModel):
+    content_type: str = "auto"
+    prompt: str = Field("", max_length=8000)
 
 
 def own_folder() -> Path:
@@ -59,10 +47,10 @@ def tracks() -> dict[str, dict]:
     """Every track a user can pick: {id: {label, own, path, words}}. The owner's own files come first."""
     out = {}
     for p in _files(own_folder()):
-        out[f"own:{p.name}"] = {"label": re.sub(r"[-_]+", " ", p.stem).strip().capitalize()[:60], "own": True, "path": p, "words": _words(p.stem.replace("_", " "))}
+        out[f"own:{p.name}"] = {"types": [], "label": re.sub(r"[-_]+", " ", p.stem).strip().capitalize()[:60], "own": True, "path": p, "words": _words(p.stem.replace("_", " "))}
     for p in _files(HERE / "audio" / "music"):
-        label, words = TRACKS.get(p.stem, (p.stem.replace("-", " ").capitalize(), p.stem.replace("-", " ")))
-        out[p.stem] = {"label": label, "own": False, "path": p, "words": _words(words)}
+        t = TRACKS.get(p.stem) or {"label": p.stem.replace("-", " ").capitalize(), "words": p.stem.replace("-", " "), "types": []}
+        out[p.stem] = {"label": t["label"], "own": False, "path": p, "words": _words(t["words"]), "types": t["types"]}
     return out
 
 
@@ -74,17 +62,30 @@ def known(track_id: str) -> bool:
     return track_id in tracks()
 
 
+def type_for(content_type: str, prompt: str) -> tuple[str, bool]:
+    """(content type, found in the words?). The type the user chose wins; on Auto detect the words of the request decide."""
+    if content_type in CONTENT_TYPES and content_type != "auto":
+        return content_type, False
+    found = topics.guess(prompt)
+    return (found, True) if found in CONTENT_TYPES else ("", False)
+
+
 def pick_music(mood: str, content_type: str = "", topic: str = "") -> dict | None:
-    """The track that fits best: the mood words first, then the topic of the post, then the kind of content."""
-    lib = tracks()
+    """The track that fits best: it must suit the kind of content, then the mood words and the topic of the post decide."""
+    mood_w, topic_w = _words(mood), _words(topic)
+    xmas = {"christmas", "xmas"} & (mood_w | topic_w)
+    lib = {k: t for k, t in tracks().items() if xmas or "christmas" not in t["words"]}      # a Christmas song never lands under another festival
     if not lib:
         return None
-    mood_w, topic_w, usual = _words(mood), _words(topic), FOR_TYPE.get(content_type, "upbeat-corporate")
+    kind = type_for(content_type, topic)[0]
 
     def score(item):
         key, t = item
-        return 3 * len(mood_w & t["words"]) + len(topic_w & t["words"]) + (0.5 if key == usual else 0)
-    return max(lib.items(), key=score)[1]
+        first = t["types"].index(kind) if kind in t["types"] else -1        # the first type of a track is the one it suits best
+        return 3 * len(mood_w & t["words"]) + len(topic_w & t["words"]) + (4 - 0.3 * first if first >= 0 else 0)
+    best = max(score(i) for i in lib.items())
+    close = sorted(k for k, t in lib.items() if score((k, t)) >= best - 0.7)       # equally good ones take turns, so posts do not all sound the same
+    return lib[close[sum(map(ord, topic)) % len(close)]]
 
 
 def pick_effect(words: str) -> Path | None:
@@ -106,7 +107,14 @@ def build_router(require_user) -> APIRouter:
     def music(user=Depends(require_user)):
         import studio_tools
         return [{**t, "own": False, "ai": True} for t in studio_tools.music_tools()] + \
-            [{"id": k, "label": t["label"], "own": t["own"], "ai": False} for k, t in tracks().items()]
+            [{"id": k, "label": t["label"], "own": t["own"], "ai": False, "types": t["types"]} for k, t in tracks().items()]
+
+    @r.post("/api/music/type")
+    def music_type(body: MusicIn, user=Depends(require_user)):
+        """The content type whose tracks are shown first, read from the chosen type or from the user's words."""
+        key, found = type_for(body.content_type, body.prompt)
+        have = {k for t in tracks().values() for k in t["types"]}
+        return {"type": key, "found": found, "types": [{"key": k, "label": v["label"]} for k, v in CONTENT_TYPES.items() if k in have]}
 
     @r.get("/api/music/{track_id}/file")
     def listen(track_id: str, user=Depends(require_user)):
