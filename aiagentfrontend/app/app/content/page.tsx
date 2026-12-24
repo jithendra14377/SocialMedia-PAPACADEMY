@@ -137,6 +137,10 @@ export default function ContentStudio() {
     const q = new URLSearchParams(window.location.search);
     const f = q.get("format");
     if (isPostType(f)) setFormat(f);
+    const open = TABS.find((x) => x.key === q.get("tab")), what = KINDS.find((x) => x.key === q.get("kind"));   // the number cards on Home and Analytics
+    if (open) setTab(open.key);
+    if (what) setKind(what.key);
+    if (q.get("status")) setStatusF(q.get("status")!);
     const idea = q.get("prompt");
     if (idea) setPrompt(idea.slice(0, MAX_PROMPT));
     const t = q.get("template");
@@ -157,6 +161,7 @@ export default function ContentStudio() {
   const [statusF, setStatusF] = useState("all");
   const fileRef = useRef<HTMLInputElement>(null);
   const topRef = useRef<HTMLDivElement>(null);
+  const ideaRef = useRef<HTMLTextAreaElement>(null);
   const startedRef = useRef<number | null>(null);
   const [plan, setPlan] = useState<Plan | null>(null);        // what the agent will make, confirmed on screen
   const [kit, setKit] = useState<Kit | null>(null);
@@ -344,6 +349,7 @@ export default function ContentStudio() {
     voiceBase.current = null;
     setTab("create"); setFormat(""); setPlan(null); setPrompt(""); setFiles([]); setError(""); setJob(null); setJobId(null);
     topRef.current?.scrollIntoView({ behavior: "smooth" });
+    setTimeout(() => ideaRef.current?.focus({ preventScroll: true }), 80);      // ready to write the next idea
   }
 
   function openJob(id: number) {
@@ -542,6 +548,7 @@ export default function ContentStudio() {
               <div onDragOver={(e) => { e.preventDefault(); setDragging(true); }} onDragLeave={() => setDragging(false)} onDrop={onDrop}
                 className={`rounded-xl border bg-white/5 focus-within:border-cyan-300 ${dragging ? "border-cyan-300 bg-cyan-400/10" : "border-violet-400/40"}`}>
                 <textarea
+                  ref={ideaRef}
                   value={prompt}
                   maxLength={MAX_PROMPT}
                   onChange={(e) => setPrompt(e.target.value)}

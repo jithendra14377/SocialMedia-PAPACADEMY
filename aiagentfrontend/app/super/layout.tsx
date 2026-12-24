@@ -28,6 +28,7 @@ const NAV: { label: string; href: string; Icon: LucideIcon; tab?: string }[] = [
 // Notifications open the matching page: Super Admin pages, or the Admin Portal (where the Super Admin sees every admin's data).
 function superHref(n: Note) {
   if (n.href.startsWith("/super/") || n.href.startsWith("/admin/")) return n.href;
+  if (n.tab === "services") return "/admin/ai-models";
   if (n.tab === "users") return "/super/users";
   if (n.tab === "business") return "/super/business";
   if (n.tab === "permissions" || n.tab === "access") return "/super/permissions";

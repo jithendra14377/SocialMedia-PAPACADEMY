@@ -21,6 +21,7 @@ from pathlib import Path
 
 from psycopg.types.json import Jsonb
 
+import media_store
 import studio_tools
 import topics
 
@@ -91,11 +92,10 @@ def look_at(post: dict) -> dict:
 def our_post(conn, job: dict) -> dict:
     """The same look at our own video, or at the first picture."""
     rows = conn.execute("SELECT id, kind, storage_path FROM assets WHERE job_id=%s ORDER BY kind DESC, id", (job["id"],)).fetchall()
-    root = STORAGE.resolve()
     seen, kind = None, ""
     for r in rows:
-        f = (STORAGE / r["storage_path"]).resolve()
-        if f.is_relative_to(root) and f.is_file() and f.stat().st_size < 14 * 1024 * 1024:
+        f = media_store.here(STORAGE / r["storage_path"])
+        if f and f.stat().st_size < 14 * 1024 * 1024:
             kind = r["kind"]
             seen = _see({"inline_data": {"mime_type": "video/mp4" if kind == "video" else "image/jpeg", "data": base64.b64encode(f.read_bytes()).decode()}})
             break

@@ -23,9 +23,11 @@ from psycopg.types.json import Jsonb
 
 import director
 import media
+import playbook
 import real_look
 import run_control
 import studio_tools
+import topics
 import viral_style
 from content_types import CONTENT_TYPES
 
@@ -88,16 +90,19 @@ What makes people stop, watch to the end and share (use it in every post, in you
 - Everything must also be understood without sound. Never copy the words, scenes, characters or music of another post.
 
 Video (create_media scenes and look): work like a film director and editor. First write the script, then turn it into scenes.
+- Think of a small film that somebody would watch even if nothing was for sale: a person with a wish or a problem, a turn, an end. The business is the place, the help or the reason in that story, never a list of advantages. Only subjects that people want straight and quick (education, tips, news, law, money) go straight to the useful point, still shown with real things and people.
+- Before you write, choose silently: whose story is it, what is the open question in second one, what is the surprise or the peak, what does the last scene answer. If the idea would fit any other shop too, find a better one that only fits this subject.
+- An edited video, never one long take: every scene is another place or side of the action, another size of view (very close, half, wide, from above, from behind, through something) and another action. Two neighbouring scenes never show the same view. Hands or feet or a thing moving in front of the camera make the change natural.
+- One person who only talks to the camera, a person who only sits or looks at a screen, and a camera that only moves over a still object are not scenes. Something must happen: write what is different at the end of the shot.
 - scenes: exactly the number in the MEDIA PLAN. Together they tell ONE story in order: scene 1 catches the eye at once (the problem, a surprise or the best moment), the middle scenes show it happening, the last scene shows the result and what to do next. One scene only: it does all of this in one moving shot.
 - If the user wrote a script, scenes, dialogue or steps, follow them exactly in that order and use the user's own words. Do not add new ideas and do not leave out a scene. When there are more parts than scenes, put neighbouring parts together.
-- Every scene has four parts:
+- Every scene has four parts (each shot is sent to the video model alone, so it names the person, the thing and the place again and never says "the same" or "as before"):
   shot: what the camera sees, in English. ONE moving action that can be filmed in a few seconds.
   text: the words on screen, at most 6 words, in the language of the request. Only facts the user gave. Leave empty when the MEDIA PLAN says no words on screen.
   say: the spoken line of this scene, in the voice language of the MEDIA PLAN (else in the language of the request), like a real presenter talking to one person. Leave empty when the MEDIA PLAN says no voice-over. All lines together must stay under the word limit in the MEDIA PLAN and read as one flowing text. Write numbers, prices and phone numbers the way they are spoken. No emojis, no hashtags.
   find: 2 to 4 simple English words for a film library that could show this scene, for example: chef cooking biryani. No names.
 - look: one English sentence that fixes the main person (age, clothes, hair), the product or place, the time of day and the colours. It is added to every scene, so the person and the place stay the same.
-- Change the camera between scenes: wide view, close-up, over the shoulder, moving with the person.
-- Each shot has 30 to 70 words: the same main subject, what MOVES (people walking, steam rising, camera slowly pushing in, product rotating), the camera movement, the setting and the lighting.
+- Each shot has 30 to 70 words: the same main subject, what MOVES and what CHANGES in it (somebody runs in, dough hits the table, a door opens, a face lights up), the size of the view, the camera movement when it helps, the setting and the lighting.
 - No written text, logos, celebrities or named real people. Keep it tasteful: no blood or gore.
 
 Sound (create_media sound), only when the MEDIA PLAN says sound: yes:
@@ -187,6 +192,20 @@ def brains():
     return out
 
 
+def awake_brains():
+    """The brains without the models that said "free amount used" a moment ago, so no post waits for them. All of them when every model is resting."""
+    out = [{**b, "models": [m for m in b["models"] if not media.resting(f"brain:{m}")]} for b in brains()]
+    out = [b for b in out if b["models"]]
+    return out or brains()
+
+
+def tired(model, error):
+    """Called when a brain fails. A used-up free amount rests longer than a busy minute."""
+    if isinstance(error, RateLimitError):
+        whole_day = re.search(r"per.?day|daily|tokens per day|TPD|RPD", str(error), re.I)
+        media.rest(f"brain:{model}", 1800 if whole_day else 60, error)
+
+
 def provider_name(url):
     host = urlparse(url).netloc
     for needle, name in (("googleapis", "Google Gemini"), ("groq", "Groq"), ("huggingface", "Hugging Face"),("cerebras", "Cerebras"),
@@ -211,7 +230,7 @@ def chat(state, messages):
     if state["current"]:
         options = [state["current"]]
     else:
-        options = [(b, m) for b in brains() for m in b["models"]]
+        options = [(b, m) for b in awake_brains() for m in b["models"]]
         pref = state.get("preferred")
         if pref:
             options.sort(key=lambda o: 0 if f"{o[0]['idx']}:{o[1]}" == pref else 1)
@@ -234,6 +253,7 @@ def chat(state, messages):
                 break
             except RETRY as e:
                 last = e
+                tired(m, e)
                 print(f"[agent] {m} attempt {attempt + 1}: {type(e).__name__}")
                 run_control.pause(3 * (attempt + 1))
     raise last
@@ -251,7 +271,7 @@ def describe_image(path: Path):
     mime = IMAGE_MIME[path.suffix.lower()]
     data = base64.b64encode(path.read_bytes()).decode()
     last = "no Gemini brain configured"
-    for b in brains():
+    for b in awake_brains():
         if "googleapis.com" not in b["url"]:
             continue
         for m in b["models"]:
@@ -266,6 +286,7 @@ def describe_image(path: Path):
                     return text[:1200]
             except Exception as e:
                 last = type(e).__name__
+                tired(m, e)
     return f"(the image could not be analysed: {last})"
 
 
@@ -577,8 +598,6 @@ def tool_create_media(pool, job_id, a):
                     finish_step(pool, step_id, {"ok": True, "asset_id": aid, "seconds": length, "model": model_id, "clips": n_clips,
                                                 "summary": f"{length:g} second video made with {label}"
                                                            + (f", {len(scenes)} scenes filmed and edited together" if model_id != "slideshow" and len(scenes) > 1 else "")
-                                                           + (". The real video services were too slow or busy, so it is made from moving pictures. Run it again for a filmed video"
-                                                              if model_id == "slideshow" and video_choice != "slideshow" else "")
                                                            + (f". {scenes[0]['credit']}" if scenes[0].get("credit") else "")})
                     video_note = f"{length:g} s video made"
                     own_sound = bool(media.VIDEO_BY_ID[model_id].get("audio")) and media.has_sound(path)
@@ -809,6 +828,9 @@ def run_agent(pool, job_id):
             with pool.connection() as conn:
                 conn.execute("UPDATE content_jobs SET brief=%s WHERE id=%s", (context, job_id))
 
+        # What the post is about: the content type the user picked, else the one the words point to. It decides how the video is told.
+        kind = job["content_type"] if job["content_type"] not in ("", "auto", None) else topics.guess(prompt)
+
         # 2. The media plan, decided in code from the user's own words
         plan = media.plan_media(prompt, fmt, job.get("media_options"))
         mode = attachment_mode(prompt, uploads)
@@ -837,11 +859,11 @@ def run_agent(pool, job_id):
         elif plan["style"] == "single":      # one moving take, or as few takes as the model needs for the length
             need_shots = max(1, min(9, math.ceil(plan["seconds"] / max(3, min(clip, plan["seconds"])))))
         else:
-            need_shots = director.scene_count(plan["seconds"], viral_style.pace(job))
+            need_shots = director.scene_count(plan["seconds"], viral_style.pace(job) or playbook.pace(kind))
         if plan["voice"] and not studio_tools.voice_ready():
             plan["voice"] = False
         if plan["video"] and chain and chain[0]["provider"] == "slideshow":
-            need_shots = max(2, min(6, math.ceil(plan["seconds"] / 4)))   # one scene picture per shot
+            need_shots = max(2, min(8, math.ceil(plan["seconds"] / 4)))   # one scene picture per shot
         plan["image_prompts_needed"], plan["video_shots_needed"] = need_prompts, need_shots
         bits = [f"{plan['images']} image{'s' if plan['images'] != 1 else ''}"]
         bits.append(f"{plan['seconds']} second video" if plan["video"] else "no video")
@@ -884,7 +906,7 @@ def run_agent(pool, job_id):
         # 3. The brain writes, our tools make the media
         choice = job["model_choice"]
         state = {"current": None, "preferred": None if choice == "auto" else choice}
-        system = SYSTEM + EXTRA + type_block(job["content_type"]) + lessons_block(pool, job) + viral_style.block(job) + real_look.rules()
+        system = SYSTEM + EXTRA + type_block(job["content_type"]) + playbook.block(kind, plan["seconds"] or 0, need_shots) + lessons_block(pool, job) + viral_style.block(job) + real_look.rules()
         messages = [
             {"role": "system", "content": system},
             {"role": "user", "content":

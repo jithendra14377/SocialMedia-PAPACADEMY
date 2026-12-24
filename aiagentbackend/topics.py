@@ -112,6 +112,51 @@ _NEW = {       # business type: (words that belong to it, clear words, types it 
             "community,social,cause,clean,cleanliness,welfare,rights,women,education,environment,campaign,drive,foundation,trust",
             "ngo,charity,volunteers,donation,blood donation,orphanage,old age home,tree planting", {"events", "education", "healthcare", "nature"},
             ("Ask people to join our tree planting drive on Sunday.", "Invite everyone to our blood donation camp.", "We are looking for volunteers and a field worker for our trust.")),
+    "hotel": ("hotel,hotels,room,rooms,homestay,home stay,resort,resorts,lodge,guest house,stay,staycation,check-in,check in,checkout,booking,bookings,suite,view,pool,breakfast,weekend,guests,guest,reception",
+              "homestay,resort,guest house,hotel room,hotel rooms,staycation,lodge", {"travel", "food", "cafe_bakery", "events", "wedding", "nature", "real_estate"},
+              ("Weekend at our homestay with coffee and a view of the hills.", "Christmas dinner and stay offer at our resort.", "We are hiring a front office manager for our hotel.")),
+    "cafe_bakery": ("cafe,café,coffee,tea,bakery,baker,cake,cakes,pastry,pastries,bread,cookies,puffs,sweets,sweet,mithai,laddu,ice cream,chocolate,dessert,desserts,croissant,plum cake,eggless,oven,menu,snacks",
+                    "bakery,birthday cake,plum cake,pastries,cookies,sweet shop,cafe,mithai", {"food", "street_food", "events", "hotel", "wedding"},
+                    ("Fresh bread and cookies from our bakery every morning.", "Order your Christmas plum cake at our bakery.", "We are hiring a baker and a cashier for our bakery.")),
+    "street_food": ("street food,dhaba,food truck,stall,tiffin,tiffins,chaat,pani puri,vada pav,bajji,samosa,naan,tandoor,kebab,biryani,dosa,noodles,momos,egg,roll,rolls,chai,menu,taste,spicy,food,snacks,parotta",
+                    "street food,dhaba,food truck,pani puri,vada pav,chaat,momos", {"food", "cafe_bakery", "events"},
+                    ("Butter naan straight from the tandoor at our dhaba.", "New Year night special menu at our dhaba.", "We are hiring a tandoor cook for our dhaba.")),
+    "wedding": ("wedding,weddings,marriage,marriages,bride,groom,bridal,mandap,stage,decoration,decorations,flowers,mehndi,sangeet,haldi,reception,engagement,invitation,invitations,catering,guests,planner,muhurtham,pelli,garland,baraat",
+                "wedding planner,wedding planning,mandap,sangeet,haldi,baraat,bride,groom,muhurtham", {"events", "fashion", "jewellery", "beauty", "photography", "food", "personal", "hotel", "devotional", "entertainment", "cafe_bakery"},
+                ("We plan your wedding from the mandap to the last guest.", "Special packages for weddings in the Magha month.", "We are hiring a wedding coordinator and decorators.")),
+    "photography": ("photo,photos,photography,photographer,photographers,video,videos,videography,camera,shoot,shoots,photoshoot,pre-wedding,prewedding,album,albums,studio,portrait,portraits,drone,editing,passport photo,candid,lens,newborn",
+                    "photographer,photography,videography,photoshoot,pre-wedding shoot,drone shoot,photo studio", {"events", "wedding", "personal", "entertainment", "fashion", "product", "leisure", "travel"},
+                    ("Pre-wedding shoots by our studio at sunrise.", "Family photo day at our studio for the New Year.", "We are hiring a photographer and a video editor.")),
+    "exam_coaching": ("exam,exams,neet,jee,upsc,ssc,eamcet,gate,ielts,group 1,group 2,bank exam,coaching,batch,batches,mock test,mock tests,syllabus,rank,ranks,study,students,student,test,tests,marks,faculty,admission,admissions,classes,institute,preparation",
+                      "neet,jee,upsc,ssc,eamcet,ielts,mock test,coaching centre,long term batch,exam preparation", {"education", "kids", "jobs"},
+                      ("NEET long term batch starts next month at our centre.", "Free exam day guidance session for students and parents.", "We are hiring a physics faculty for our coaching centre.")),
+    "grocery": ("grocery,groceries,supermarket,kirana,vegetables,vegetable,fruits,fruit,rice,dal,oil,milk,eggs,spices,atta,fresh,home delivery,store,mart,provision,provisions,basket,snacks,soap,offers,delivery",
+                "supermarket,grocery,groceries,kirana,vegetables,provisions", {"food", "product", "agriculture", "home_services", "cafe_bakery"},
+                ("Fresh vegetables every morning at our supermarket.", "Sankranti grocery combo with rice, jaggery and sesame.", "We are hiring billing staff for our supermarket.")),
+    "electronics": ("mobile,mobiles,phone,phones,smartphone,laptop,laptops,tv,television,fridge,ac,washing machine,headphones,earbuds,charger,camera,electronics,gadget,gadgets,exchange,emi,warranty,repair,accessories,computer,tablet,speaker",
+                    "smartphone,smartphones,earbuds,electronics,phone exchange,mobile shop,television", {"product", "tech", "home_services", "gaming"},
+                    ("New phones arrived at our shop. Exchange your old one.", "New Year offer on televisions and washing machines.", "We are hiring a sales executive for our mobile shop.")),
+    "handmade": ("handmade,craft,crafts,handicraft,handicrafts,clay,pottery,wood,wooden,weaving,handloom,loom,thread,embroidery,crochet,candle,candles,painting,paintings,art,artist,artisan,artisans,toys,basket,baskets,gift,gifts,lamp,lamps,kondapalli",
+                 "handmade,handicrafts,pottery,handloom,artisans,embroidery,crochet", {"product", "fashion", "home_decor", "jewellery", "kids", "events", "devotional", "entertainment"},
+                 ("Clay lamps made by hand in our village.", "Handmade gift boxes for the New Year.", "We are looking for two weavers for our workshop.")),
+    "gardening": ("plant,plants,garden,gardening,nursery,pot,pots,soil,seeds,flowers,flower,rose,terrace,balcony,compost,water,leaves,tree,trees,lawn,landscaping,indoor plants,bonsai,fertilizer,saplings,sapling",
+                  "gardening,indoor plants,terrace garden,plant nursery,bonsai,landscaping,saplings", {"agriculture", "home_decor", "nature", "environment", "ngo", "product"},
+                  ("Grow tomatoes on a small balcony in 4 steps.", "Free saplings for every visitor on New Year's Day.", "We are hiring a gardener for our nursery.")),
+    "law_tax": ("law,lawyer,lawyers,advocate,legal,court,case,agreement,agreements,registration,will,property papers,documents,document,notary,tax,taxes,gst,itr,income tax,audit,company registration,trademark,consultant,consulting,license,licence,compliance,rights,ca",
+                "lawyer,advocate,legal advice,gst,income tax,itr,company registration,trademark,notary", {"finance", "real_estate", "jobs"},
+                ("Three papers to check before you buy a flat.", "Last date reminder for the income tax return.", "We are hiring a junior accountant for our office.")),
+    "logistics": ("transport,courier,cargo,parcel,parcels,delivery,truck,trucks,lorry,packers,movers,shifting,warehouse,shipping,shipment,freight,loading,driver,drivers,vehicle,vehicles,road,house shifting,pickup,logistics,container,tempo",
+                  "packers and movers,courier,cargo,logistics,freight,house shifting,warehouse", {"home_services", "automotive", "product", "travel", "manufacturing"},
+                  ("We move your house from one city to another with care.", "Festival parcels: send sweets to your family in time.", "We are hiring truck drivers and a loading team.")),
+    "printing": ("print,printing,printer,banner,banners,flex,poster,posters,card,cards,visiting card,visiting cards,wedding cards,brochure,brochures,design,designer,logo,logos,signboard,sign board,advertising,advertisement,branding,stickers,sticker,t-shirt printing,mug,mugs,packaging",
+                 "flex banner,flex printing,visiting cards,wedding cards,brochure printing,signboard,t-shirt printing", {"product", "events", "wedding", "tech", "manufacturing"},
+                 ("Visiting cards and banners printed at our press.", "New Year calendars and diaries with your shop name.", "We are hiring a graphic designer for our printing press.")),
+    "gaming": ("game,games,gaming,gamer,gamers,e-sports,esports,tournament,console,playstation,vr,controller,arcade,bowling,snooker,pool,team,players,player,level,play,fun zone,game zone,friends,challenge",
+               "gaming,gaming zone,game zone,esports,e-sports,playstation,arcade", {"leisure", "sports", "entertainment", "kids", "tech", "electronics", "events"},
+               ("Bring your friends to our gaming zone this weekend.", "New Year gaming night with a tournament.", "We are hiring a floor manager for our gaming zone.")),
+    "environment": ("solar,solar panel,solar panels,water,rain water,rainwater,purifier,recycling,recycle,waste,plastic,compost,energy,electricity bill,clean energy,rooftop,environment,pollution,tree,trees,green,nature,borewell,filter,ro,battery,inverter",
+                    "solar panel,solar panels,rainwater harvesting,water purifier,recycling,waste management,rooftop solar", {"ngo", "nature", "home_services", "agriculture", "gardening", "product", "manufacturing", "real_estate"},
+                    ("Solar panels on your roof: how they help your family.", "Earth Day drive with our team at the lake.", "We are hiring a solar installation technician.")),
 }
 OWN = {k: (set(v.split()) | _w(_EXTRA.get(k, ""))) - _DROP.get(k, set()) for k, v in CATEGORY_WORDS.items() if k != "nature"}
 OWN.update({k: _w(v[0]) for k, v in _NEW.items()})
@@ -150,6 +195,9 @@ FRIENDS = {"travel": {"nature"}, "product": {"fashion"}, "events": {"personal"},
 FRIENDS["product"] |= {"jewellery", "home_decor", "kids", "pets", "automotive", "beauty", "agriculture", "manufacturing"}
 FRIENDS["events"] |= {"devotional", "entertainment"}
 FRIENDS["travel"] |= {"devotional", "automotive"}
+for _k, _v in _NEW.items():                  # who is close to me is close from the other side too
+    for _o in _v[2]:
+        FRIENDS.setdefault(_o, set()).add(_k)
 STRONG.update({k: _w(v[1]) for k, v in _NEW.items()})
 
 

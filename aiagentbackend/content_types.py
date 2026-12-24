@@ -310,4 +310,188 @@ CONTENT_TYPES = {
 - Scenes: the normal start, the small problem, it gets worse, the surprise.
 - Hashtags: the situation, #funny, #relatable.""",
     },
+    "street_food": {
+        "label": "Street food & dhaba",
+        "hint": "Evening at our dhaba: butter naan straight from the tandoor. 20 second video.",
+        "style": "street photograph at a food stall, evening bulbs, smoke, real crowd, used iron pans",
+        "guide": """- Tone: Loud, hungry and friendly, like calling a friend over.
+- Use only the facts the user gave. Never invent a price, a rating or a claim about hygiene.
+- Hashtags: the dish, #streetfood, #foodie, the city if given.""",
+    },
+    "cafe_bakery": {
+        "label": "Cafe, bakery & sweets",
+        "hint": "Fresh plum cakes from our bakery for Christmas. 15 second video.",
+        "style": "photograph in a small real cafe or bakery, morning window light, flour, crumbs, used cups",
+        "guide": """- Tone: Warm and slow, like a good morning.
+- Use only the facts the user gave. Say eggless, vegan or sugar free only when the user said it.
+- Hashtags: the bake or drink, #bakery, #cafe, the city if given.""",
+    },
+    "exam_coaching": {
+        "label": "Exam coaching & results",
+        "hint": "NEET long term batch starts in January at our coaching centre.",
+        "style": "photograph of real students studying, early daylight or a desk lamp, full notebooks",
+        "guide": """- Tone: Honest and encouraging, a mentor and not a salesman.
+- Use only the facts the user gave. Never invent ranks, results, marks or a selection guarantee, and never show a named topper.
+- Hashtags: the exam, #studytips, #exampreparation.""",
+    },
+    "app_demo": {
+        "label": "App & website demo",
+        "hint": "Show how our app books a doctor in one minute.",
+        "style": "photograph of a hand with a phone in a real place, daylight, the screen simple and not readable",
+        "guide": """- Tone: Simple and quick: one problem, one tap, done.
+- Use only the facts the user gave. No invented numbers, ratings or real company logos.
+- Hashtags: the use, #app, #lifehack.""",
+    },
+    "science": {
+        "label": "Science & amazing facts",
+        "hint": "Why does ice float on water? 30 second video.",
+        "style": "macro photograph of a real experiment or object, true colours, sharp detail",
+        "guide": """- Tone: Curious, like a clever friend.
+- Use only the facts the user gave. Only well known, correct facts. Say when something is a model or a guess.
+- Hashtags: the subject, #science, #didyouknow.""",
+    },
+    "history": {
+        "label": "History & heritage",
+        "hint": "The story of the thousand pillar temple in Warangal.",
+        "style": "photograph of old stone and rooms, low side light, one person for scale",
+        "guide": """- Tone: Respectful and full of suspense.
+- Use only the facts the user gave. Only well known facts. No invented dates, quotes or fights between groups.
+- Hashtags: the place, #history, #heritage.""",
+    },
+    "wedding": {
+        "label": "Weddings & love stories",
+        "hint": "A one minute love story film for our wedding planning service.",
+        "style": "wedding photograph between the guests, daylight and lamps, real emotion, hands and flowers",
+        "guide": """- Tone: Tender, never kitschy.
+- Use only the facts the user gave. Ordinary invented people. Never invent a venue, a price or names.
+- Hashtags: #wedding, #weddingstory, the region if given.""",
+    },
+    "hotel": {
+        "label": "Hotel, homestay & resort",
+        "hint": "Weekend at our homestay in Coorg with coffee and rain.",
+        "style": "photograph of the real room, view and breakfast, daylight, straight lines",
+        "guide": """- Tone: Calm and inviting.
+- Use only the facts the user gave. Never invent stars, ratings, prices or facilities.
+- Hashtags: the place, #staycation, #homestay or #hotel.""",
+    },
+    "before_after": {
+        "label": "Before & after",
+        "hint": "Our team turned an old terrace into a garden. Show before and after.",
+        "style": "two photographs from exactly the same position, honest daylight",
+        "guide": """- Tone: Let the pictures speak, few words.
+- Use only the facts the user gave. No before and after of bodies, skin or illness. Never invent how long it took.
+- Hashtags: the work, #beforeandafter, #transformation.""",
+    },
+    "behind_scenes": {
+        "label": "Behind the scenes",
+        "hint": "How 200 lunch boxes leave our kitchen every morning.",
+        "style": "documentary photograph in the middle of the work, hand-held, a little untidy",
+        "guide": """- Tone: Open and proud, with humour.
+- Use only the facts the user gave. No faces of real customers and no secrets of the business the user did not mention.
+- Hashtags: the craft, #behindthescenes, #smallbusiness.""",
+    },
+    "customer_story": {
+        "label": "Customer story",
+        "hint": "How a tailor got more orders after our training.",
+        "style": "portrait of an ordinary person at home or at work, window light, hands busy",
+        "guide": """- Tone: Quiet and true.
+- Use only the facts the user gave. Never invent a testimonial, a name or a number. Without facts from the user it is told as an example.
+- Hashtags: the subject, #realstories.""",
+    },
+    "short_story": {
+        "label": "Short film & story",
+        "hint": "A boy sells kites so that he can buy his sister a school bag. 40 second video.",
+        "style": "still from a real film, one clear light, ordinary people and places",
+        "guide": """- Tone: A small film with a turn at the end.
+- Use only the facts the user gave. No real people, no existing film, character or song.
+- Hashtags: #shortfilm, #storytelling, the feeling.""",
+    },
+    "photography": {
+        "label": "Photography & video studio",
+        "hint": "Pre-wedding shoots by our studio this winter.",
+        "style": "behind the camera and the finished photograph, real location light",
+        "guide": """- Tone: Let the craft amaze.
+- Use only the facts the user gave. Never use or promise pictures of real clients.
+- Hashtags: the kind of shoot, #photography, the city if given.""",
+    },
+    "music_reel": {
+        "label": "Music & beat video",
+        "hint": "A beat video with sounds from our tea shop.",
+        "style": "photograph close to instruments and hands, one real light",
+        "guide": """- Tone: Few words, the rhythm leads.
+- Use only the facts the user gave. No real songs, singers or film scenes.
+- Hashtags: #beat, #musicreel, the instrument.""",
+    },
+    "gaming": {
+        "label": "Gaming & e-sports",
+        "hint": "Weekend tournament at our gaming zone.",
+        "style": "photograph of friends lit by a screen in a real room, faces and hands",
+        "guide": """- Tone: Fast, funny, among friends.
+- Use only the facts the user gave. No real game names, logos or game pictures, no betting.
+- Hashtags: #gaming, #gamers, #esports.""",
+    },
+    "handmade": {
+        "label": "Handmade, art & craft",
+        "hint": "Clay lamps made by hand in our village.",
+        "style": "close photograph of hands and material, side light, wood, clay or thread",
+        "guide": """- Tone: Patient and proud.
+- Use only the facts the user gave. Never invent an origin, an age or a certificate.
+- Hashtags: the craft, #handmade, #craft.""",
+    },
+    "gardening": {
+        "label": "Plants & gardening",
+        "hint": "Grow tomatoes on a small balcony in 4 steps.",
+        "style": "close photograph of soil, pots and leaves, morning light",
+        "guide": """- Tone: Helpful, like a neighbour.
+- Use only the facts the user gave. Only safe, correct tips. No dangerous chemicals.
+- Hashtags: the plant, #gardening, #balconygarden.""",
+    },
+    "law_tax": {
+        "label": "Law, tax & consulting",
+        "hint": "Three papers to check before you buy a flat.",
+        "style": "photograph of a real desk with papers and hands, daylight",
+        "guide": """- Tone: Calm and plain.
+- Use only the facts the user gave. General information only: add that a personal case needs an expert. Never promise a result.
+- Hashtags: the subject, #knowyourrights or #tax.""",
+    },
+    "environment": {
+        "label": "Environment, solar & water",
+        "hint": "Solar on our school roof: how it helps.",
+        "style": "documentary photograph of the real place, wide and close, daylight",
+        "guide": """- Tone: Hopeful and practical.
+- Use only the facts the user gave. Never invent savings, subsidies or numbers.
+- Hashtags: the subject, #environment, #sustainability.""",
+    },
+    "electronics": {
+        "label": "Mobile & electronics shop",
+        "hint": "New phones arrived at our shop, exchange your old one.",
+        "style": "photograph in a real shop or home, the device in a hand, shop light and daylight",
+        "guide": """- Tone: Clear and helpful.
+- Use only the facts the user gave. No brand logos, no invented specifications, prices or warranty.
+- Hashtags: the device, #tech, #newphone.""",
+    },
+    "grocery": {
+        "label": "Supermarket & grocery",
+        "hint": "Fresh vegetables every morning at our supermarket.",
+        "style": "photograph of fresh goods and hands in a real shop, bright shop light, true colours",
+        "guide": """- Tone: Neighbourly and fresh.
+- Use only the facts the user gave. Never invent a price, an offer or organic.
+- Hashtags: the product, #grocery, #fresh.""",
+    },
+    "logistics": {
+        "label": "Transport, courier & logistics",
+        "hint": "We move your house from Hyderabad to Bengaluru.",
+        "style": "photograph of real trucks, roads and people who load with care, daylight",
+        "guide": """- Tone: Reliable and human.
+- Use only the facts the user gave. Never invent a delivery time, a price or a client. No brand logos.
+- Hashtags: the service, #logistics, #movers.""",
+    },
+    "printing": {
+        "label": "Printing, design & advertising",
+        "hint": "Wedding cards and banners printed in one day.",
+        "style": "photograph of machines, paper and ink in a real print shop, hands at work",
+        "guide": """- Tone: Creative and quick.
+- Use only the facts the user gave. No real brand logos. Speed and prices only from the user.
+- Hashtags: the product, #printing, #design.""",
+    },
 }

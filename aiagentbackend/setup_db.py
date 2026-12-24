@@ -10,7 +10,7 @@ It reads DATABASE_URL from .env, for example
 
 1. If that database or login does not exist yet, it asks for the "postgres" password
    (typed only in your terminal, never shown or saved) and creates the login and the database.
-2. It runs database/01_accounts.sql ... 08_limits_queue_reports.sql in order. The files only add what is missing,
+2. It runs database/01_accounts.sql ... 09_media.sql in order. The files only add what is missing,
    so running this again is safe: it never deletes users or data.
 3. It checks every table and prints OK.
 """
@@ -37,7 +37,7 @@ TABLES = ["superadmins", "admins", "users", "account_settings", "admin_access_gr
           "plans", "subscriptions", "payments", "api_usage", "workspace_settings", "ai_model_settings",
           "workflow_templates", "announcements", "announcement_views", "support_tickets", "ticket_messages",
           "viral_research", "admin_businesses", "user_business_grants", "business_requests", "security_events",
-          "daily_reports", "usage_ledger", "limit_overrides", "user_digests", "saved_workflows"]
+          "daily_reports", "usage_ledger", "limit_overrides", "user_digests", "saved_workflows", "media_files"]
 
 
 def sql_files():

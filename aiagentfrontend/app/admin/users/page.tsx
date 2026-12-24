@@ -139,13 +139,13 @@ export default function UsersPage() {
 
       {!s ? <Loading /> : (
         <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-5">
-          <Kpi icon={Users} label="Total Users" value={num(s.kpi.total)} delta={s.kpi.total_delta} spark={s.series.total} />
-          <Kpi icon={UserCheck} label="Active Users" value={num(s.kpi.active)} delta={s.kpi.active_delta} spark={s.series.active} color={PAP.green} />
-          <Kpi icon={UserMinus} label="Inactive / Suspended" value={num(s.kpi.inactive)} color={PAP.red}
+          <Kpi icon={Users} label="Total Users" onClick={() => { setStatus(""); setJoined(""); setPlan(""); setPage(1); }} value={num(s.kpi.total)} delta={s.kpi.total_delta} spark={s.series.total} />
+          <Kpi icon={UserCheck} label="Active Users" onClick={() => { setStatus("active"); setJoined(""); setPage(1); }} value={num(s.kpi.active)} delta={s.kpi.active_delta} spark={s.series.active} color={PAP.green} />
+          <Kpi icon={UserMinus} label="Inactive / Suspended" onClick={() => { setStatus("suspended"); setJoined(""); setPage(1); }} value={num(s.kpi.inactive)} color={PAP.red}
             sub={<span className="text-xs text-violet-200/65">{s.kpi.total ? Math.round((s.kpi.inactive / s.kpi.total) * 100) : 0}% of all users</span>} />
-          <Kpi icon={Crown} label="Paid Subscriptions" value={num(s.kpi.paid)} color={PAP.gold}
+          <Kpi icon={Crown} label="Paid Subscriptions" href="/admin/plans" value={num(s.kpi.paid)} color={PAP.gold}
             sub={<span className="text-xs text-violet-200/65">{s.kpi.total ? Math.round((s.kpi.paid / s.kpi.total) * 100) : 0}% conversion</span>} />
-          <Kpi icon={UserPlus} label="New This Month" value={num(s.kpi.new_month)} delta={s.kpi.new_delta} spark={s.series.new} color={PAP.blue} />
+          <Kpi icon={UserPlus} label="New This Month" onClick={() => { setStatus(""); setJoined("30"); setPage(1); }} value={num(s.kpi.new_month)} delta={s.kpi.new_delta} spark={s.series.new} color={PAP.blue} />
         </div>
       )}
 

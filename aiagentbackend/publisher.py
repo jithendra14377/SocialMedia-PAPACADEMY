@@ -8,6 +8,7 @@ from pathlib import Path
 
 from psycopg.types.json import Jsonb
 
+import media_store
 from agent import PLATFORMS
 from brands import refresh_auto, targets
 from social_adapters import ADAPTERS, Post, Skip
@@ -63,12 +64,11 @@ def _media(conn, job_id):
     """The files that go out. The user's own choice (selected_asset_ids) is followed exactly."""
     sel = set((conn.execute("SELECT selected_asset_ids AS s FROM content_jobs WHERE id=%s", (job_id,)).fetchone() or {}).get("s") or [])
     images, video = [], None
-    root = STORAGE_DIR.resolve()
     for a in conn.execute("SELECT id, kind, storage_path FROM assets WHERE job_id=%s ORDER BY id", (job_id,)).fetchall():
         if sel and a["id"] not in sel:
             continue
-        f = (STORAGE_DIR / a["storage_path"]).resolve()
-        if not (f.is_relative_to(root) and f.is_file()):
+        f = media_store.here(STORAGE_DIR / a["storage_path"])
+        if not f:
             continue
         if a["kind"] == "video" and video is None:
             video = (a["id"], f)

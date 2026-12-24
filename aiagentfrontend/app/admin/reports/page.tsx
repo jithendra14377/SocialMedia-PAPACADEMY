@@ -48,11 +48,11 @@ export default function ReportsPage() {
         </>} />
       <ErrorNote text={error} />
       <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3 2xl:grid-cols-6">
-        <Kpi icon={Users} label="New Users" value={num(d.kpi.users)} delta={d.kpi.users_delta} spark={d.new_users} />
-        <Kpi icon={CreditCard} label="New Subscriptions" value={num(d.kpi.subs)} delta={d.kpi.subs_delta} color={PAP.gold} />
-        <Kpi icon={IndianRupee} label="Revenue" value={money(d.kpi.revenue)} delta={d.kpi.revenue_delta} color={PAP.green} />
-        <Kpi icon={FileText} label="Content Generated" value={num(d.kpi.content)} delta={d.kpi.content_delta} spark={d.trends.content} color={PAP.blue} />
-        <Kpi icon={Zap} label="AI Executions" value={num(d.kpi.executions)} delta={d.kpi.executions_delta} spark={d.trends.executions} color={PAP.mint} />
+        <Kpi icon={Users} label="New Users" href="/admin/users" value={num(d.kpi.users)} delta={d.kpi.users_delta} spark={d.new_users} />
+        <Kpi icon={CreditCard} label="New Subscriptions" href="/admin/plans" value={num(d.kpi.subs)} delta={d.kpi.subs_delta} color={PAP.gold} />
+        <Kpi icon={IndianRupee} label="Revenue" href="/admin/plans" value={money(d.kpi.revenue)} delta={d.kpi.revenue_delta} color={PAP.green} />
+        <Kpi icon={FileText} label="Content Generated" href="/admin/moderation" value={num(d.kpi.content)} delta={d.kpi.content_delta} spark={d.trends.content} color={PAP.blue} />
+        <Kpi icon={Zap} label="AI Executions" href="/admin/usage" value={num(d.kpi.executions)} delta={d.kpi.executions_delta} spark={d.trends.executions} color={PAP.mint} />
         <Kpi icon={CheckCircle2} label="Success Rate" value={d.kpi.success_rate == null ? "—" : `${d.kpi.success_rate}%`} delta={d.kpi.success_delta} color={PAP.amber} />
       </div>
  

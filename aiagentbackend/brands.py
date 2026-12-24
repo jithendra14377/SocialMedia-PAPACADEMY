@@ -136,7 +136,7 @@ def ask_brain(brands: list[dict], job: dict) -> list[int]:
     """Tie-breaker: ask the AI brain (the same free text models the agent uses). Returns [] when unsure."""
     try:
         from openai import OpenAI
-        from agent import brains
+        from agent import awake_brains, tired
         lst = "\n".join(f'{b["id"]}: {b["name"]} ({CONTENT_TYPES.get(b["category"], {}).get("label", b["category"])}'
                         + (f'; keywords: {b["keywords"]}' if b["keywords"] else "") + ")" for b in brands)
         post = (f"User request: {(job.get('user_prompt') or job.get('instruction') or '')[:1500]}\n"
@@ -144,7 +144,7 @@ def ask_brain(brands: list[dict], job: dict) -> list[int]:
         msg = ("A client runs these businesses:\n" + lst + "\n\nWhich business is this social media post for?\n\n" + post +
                '\n\nAnswer ONLY with JSON like {"ids": [2]}. Use several ids only if the post is clearly for several. '
                'Use {"ids": []} if you cannot tell.')
-        for b in brains():
+        for b in awake_brains():
             for m in b["models"][:1]:
                 try:
                     c = OpenAI(api_key=b["key"], base_url=b["url"], timeout=25.0, max_retries=0)
@@ -154,6 +154,7 @@ def ask_brain(brands: list[dict], job: dict) -> list[int]:
                     valid = {b2["id"] for b2 in brands}
                     return [int(i) for i in ids if str(i).isdigit() and int(i) in valid]
                 except Exception as e:
+                    tired(m, e)
                     print(f"[brands] brain {b['idx']} could not pick a business: {type(e).__name__}")
     except Exception as e:
         print(f"[brands] brain tie-breaker skipped: {e!r}")

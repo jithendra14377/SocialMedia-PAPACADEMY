@@ -65,8 +65,21 @@ def written_in(text: str, lang: str) -> bool:
 
 # ---------------- requests ----------------
 def _google(path: str, body: dict, timeout: int = 600) -> dict:
+    model = "google:" + path.split("/")[-1].split(":")[0]
+    if media.resting(model):
+        raise media.resting(model)
     with httpx.Client(timeout=max(15, min(timeout, run_control.left()))) as c:
         r = c.post(f"{GOOGLE}/{path}", headers={"x-goog-api-key": gemini_key(), **media.UA}, json=body)
+    if r.status_code == 429:                     # every Google model has its own free amount per minute and per day
+        error = media._http_error("google", r)
+        if re.search(r"PerDay|per day|daily|limit: 0\b", r.text, re.I):
+            error = media.MediaError("Today's free amount of the Google AI key is used up. It starts again at about 1:30 PM India time. Until then posts have no AI voice from Google and pictures are not checked.")
+            media.rest(model, 1800, error)
+            media.tell_owner("google", str(error))
+        else:
+            wait = re.search(r'"retryDelay":\s*"(\d+)', r.text)
+            media.rest(model, min(120, int(wait[1]) if wait else 45), error)
+        raise error
     if r.status_code != 200:
         raise media._http_error("google", r)
     return r.json()

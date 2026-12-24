@@ -37,15 +37,28 @@ IMAGES = [
      "label": "Krea 2 Turbo", "note": "Hugging Face · the most natural photographs of people and places, fast and the cheapest of these"},
     {"id": "huggingface:qwen-image-2512", "model": "Qwen/Qwen-Image-2512", "via": "fal-ai", "path": "fal-ai/qwen-image-2512",
      "label": "Qwen-Image 2512", "note": "Hugging Face · free licence, good text in the picture"},
+    {"id": "huggingface:z-image-turbo", "model": "Tongyi-MAI/Z-Image-Turbo", "via": "fal-ai", "path": "fal-ai/z-image/turbo",
+     "label": "Z-Image Turbo", "note": "Hugging Face · quick real photographs, the cheapest of these"},
+    {"id": "huggingface:flux-1-dev", "model": "black-forest-labs/FLUX.1-dev", "via": "fal-ai", "path": "fal-ai/flux/dev",
+     "label": "FLUX.1 dev", "note": "Hugging Face · well known open model, soft photo look"},
 ]
 VIDEOS = [
+    {"id": "huggingface:wan-2.2", "model": "Wan-AI/Wan2.2-T2V-A14B", "via": "fal-ai", "path": "fal-ai/wan/v2.2-a14b/text-to-video",
+     "clip": 6, "min": 2, "audio": False, "frames": 16, "text": True, "extra": {"resolution": "720p"},
+     "label": "Wan 2.2", "note": "Hugging Face · made for text to video, films every scene as its own clip"},
+    {"id": "huggingface:hunyuan-1.5", "model": "tencent/HunyuanVideo-1.5", "via": "fal-ai", "path": "fal-ai/hunyuan-video-v1.5/text-to-video",
+     "clip": 5, "min": 5, "audio": False, "text": True, "tall": True, "extra": {},
+     "label": "HunyuanVideo 1.5", "note": "Hugging Face · text to video, calm natural movement, smaller picture (480p)"},
     {"id": "huggingface:minimax-h3", "model": "MiniMaxAI/MiniMax-H3", "via": "fal-ai", "path": "minimax/h3/image-to-video",
      "clip": 15, "min": 5, "audio": True, "multi": True, "still": True, "extra": {"resolution": "768P", "prompt_expansion_mode": "fast"},
-     "label": "MiniMax H3", "note": "Hugging Face · best open video model, films a whole script of up to 15 s with its own sound"},
+     "words": "minimax/h3/text-to-video", "label": "MiniMax H3", "note": "Hugging Face · known for picture to video, films a script of up to 15 s with its own sound"},
 ]
 # Older models: still possible, but the free services make better results, so these are only a last backup.
 OLD = {"black-forest-labs/flux.1-schnell", "lightricks/ltx-video", "lightricks/ltx-video-0.9.7-distilled", "lightricks/ltx-video-0.9.8-13b-distilled",
        "wan-ai/wan2.1-t2v-14b", "wan-ai/wan2.1-t2v-1.3b", "wan-ai/wan2.2-ti2v-5b", "stabilityai/stable-diffusion-xl-base-1.0"}
+
+# MiniMax H3 is strongest when it moves a finished picture. Our videos are made from words, so it only helps when the others cannot.
+BEHIND = {"minimaxai/minimax-h3"}
 
 FIRST = {"image": [], "video": []}       # the model from .env, used before the free services
 LAST = {"image": [], "video": []}        # the same, when it is an older model
@@ -75,7 +88,9 @@ def register() -> None:
                 new.insert(0, m)
             if via in PROVIDERS and via != m["via"]:
                 m.update(via=via, path="")
-            (LAST if name.lower() in OLD else FIRST)[kind].append(m["id"])
+            (LAST if name.lower() in OLD | BEHIND else FIRST)[kind].append(m["id"])
+            if kind == "video" and name.lower() in BEHIND:           # the token is there, so the text-to-video model goes before it
+                LAST[kind].insert(0, "huggingface:wan-2.2")
         elif name:
             print(f"[media] HF_{kind.upper()}_MODEL in .env must look like owner/model")
         # on top of the list when .env names one, else after the free ones (the picture video stays last)
@@ -184,7 +199,7 @@ def _refused(why):
 
 
 def _ratio(w, h) -> str:
-    return min(("1:1", "4:5", "3:4", "9:16", "16:9"), key=lambda r: abs(math.log(w / h * int(r.split(":")[1]) / int(r.split(":")[0]))))
+    return media.shape_name(w, h)
 
 
 # ---------------- pictures and videos ----------------
@@ -202,12 +217,37 @@ def image(m, prompt, w, h):
     return media._image_from_json({"images": d.get("outputs") or d.get("images") or []})
 
 
+def _result(via, d):
+    url = (d.get("outputs") or [None])[0] if via == "wavespeed" else (d.get("video") or {}).get("url")
+    if not str(url or "").startswith("https://"):
+        print(f"[media] huggingface answered without a video: {json.dumps(d)[:300]}")
+        raise media.MediaError("Hugging Face finished without a video.")
+    return media._download(url)
+
+
+_no_words: set[str] = set()              # models whose text-to-video address Hugging Face does not pass on
+
+
 def video(m, prompt, seconds, aspect, first=None):
-    """first: the opening picture. It also gives the video its shape."""
+    """From the words. first: an opening picture, only when the user's own product must be in the video."""
     via, path, task = _where(m)
-    if first is None:
-        first = media.opening(m, prompt, aspect)
     n = max(m["min"], min(m["clip"], int(math.ceil(seconds))))
+    shape = "9:16" if aspect == "4:5" else aspect
+    if m.get("text"):
+        body = {"prompt": prompt, **m["extra"], "aspect_ratio": ("16:9" if aspect == "16:9" else "9:16") if m.get("tall") else shape}
+        if m.get("frames"):
+            body["num_frames"] = n * m["frames"] + 1
+        return _result(via, _run(via, path, [body, {"prompt": prompt, "aspect_ratio": body["aspect_ratio"]}, {"prompt": prompt}], 15))
+    if m.get("words") and via == "fal-ai" and not first and m["id"] not in _no_words:
+        try:
+            return _result(via, _run(via, m["words"], [{"prompt": prompt, "duration": n, "aspect_ratio": shape, **m["extra"]}], 15))
+        except (media.KeyProblem, media.TooSlow):
+            raise
+        except media.MediaError as e:                # the older address below needs a picture for a tall video
+            print(f"[media] {m['id']} not from the words alone: {str(e)[:120]}")
+            _no_words.add(m["id"])
+    if not first and (task == "image-to-video" or aspect != "16:9") and task != "text-to-video" and m.get("still"):
+        first = media.opening(m, prompt, aspect, before=None, must=True)
     plain = {"prompt": prompt}
     if task != "text-to-video" and first:
         plain["image_url" if via == "fal-ai" else "image"] = first
@@ -219,13 +259,8 @@ def video(m, prompt, seconds, aspect, first=None):
         plain["duration"] = n
     body = {**plain, **m.get("extra", {})}
     if task == "text-to-video":
-        body["aspect_ratio"] = "9:16" if aspect == "4:5" else aspect
-    d = _run(via, path, [body, plain], 15)       # the time of the post (run_control) ends it earlier
-    url = (d.get("outputs") or [None])[0] if via == "wavespeed" else (d.get("video") or {}).get("url")
-    if not str(url or "").startswith("https://"):
-        print(f"[media] huggingface answered without a video: {json.dumps(d)[:300]}")
-        raise media.MediaError("Hugging Face finished without a video.")
-    return media._download(url)
+        body["aspect_ratio"] = shape
+    return _result(via, _run(via, path, [body, plain], 15))       # the time of the post (run_control) ends it earlier
 
 
 def as_text(jpeg: bytes) -> str:

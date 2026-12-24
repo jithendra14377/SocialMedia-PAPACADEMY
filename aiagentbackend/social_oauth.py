@@ -13,6 +13,7 @@ from pathlib import Path
 from urllib.parse import quote, urlencode
  
 import httpx
+import media_store
 from cryptography.fernet import Fernet, InvalidToken
 from fastapi import APIRouter, Depends, HTTPException
 from fastapi.responses import FileResponse, RedirectResponse, Response
@@ -324,6 +325,28 @@ def access_token(pool, acct: dict) -> str:
     return t["access_token"]
  
  
+def renew_sign_ins(pool) -> None:
+    """Twice a day (worker.py): sign-ins that end soon are renewed, also when their owner posts nothing for weeks.
+    What cannot be renewed by us is told to the user in time, once a week."""
+    with pool.connection() as conn:
+        rows = conn.execute(
+            "SELECT id, user_id, platform, account_name, external_id, token_enc, refresh_enc, expires_at FROM platform_connections "
+            "WHERE mode='live' AND platform IN ('instagram','linkedin','tiktok') AND expires_at < NOW() + INTERVAL '10 days'").fetchall()
+    for a in rows:
+        try:
+            access_token(pool, a)
+            if a["refresh_enc"]:
+                continue
+        except Exception as e:
+            print(f"[sign-in] {a['platform']} of user {a['user_id']}: {type(e).__name__}")
+        name = {"instagram": "Instagram", "linkedin": "LinkedIn", "tiktok": "TikTok"}[a["platform"]]
+        text = f"Your {name} sign-in for {a['account_name']} ends soon or has ended. Open Integrations and connect it again, so your posts keep going out."
+        with pool.connection() as conn:
+            conn.execute("INSERT INTO notifications (recipient_kind, recipient_id, kind, tab, text) SELECT 'user', %s, 'reconnect', 'integrations', %s "
+                         "WHERE NOT EXISTS (SELECT 1 FROM notifications WHERE recipient_kind='user' AND recipient_id=%s AND text=%s "
+                         "AND created_at > NOW() - INTERVAL '7 days')", (a["user_id"], text, a["user_id"], text))
+
+
 # ---------------- plain-language help for end users ----------------
 META = {"facebook", "instagram"}
 
@@ -440,8 +463,8 @@ def build_router(pool, require_user, audit) -> APIRouter:
             a = conn.execute("SELECT kind, storage_path FROM assets WHERE id=%s", (asset_id,)).fetchone()
         if not a:
             raise HTTPException(404, "Not found.")
-        path = (STORAGE_DIR / a["storage_path"]).resolve()
-        if not path.is_relative_to(STORAGE_DIR.resolve()) or not path.is_file():
+        path = media_store.here(STORAGE_DIR / a["storage_path"])
+        if not path:
             raise HTTPException(404, "Not found.")
         if a["kind"] == "video":
             return FileResponse(path, media_type="video/mp4")

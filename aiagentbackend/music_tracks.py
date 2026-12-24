@@ -171,9 +171,67 @@ wakka-wakka | Wakka wakka | funky silly arcade | comedy illustration offers
 we-wish-you-a-merry-christmas | Merry christmas | christmas xmas festival | events offers devotional kids
 winter | Winter | winter calm piano | realistic nature
 wisdom-in-the-sun | Wisdom | wisdom calm slow | devotional healthcare finance
+film-mass-entry | Film: mass hero entry | film mass hero entry power brass drums telugu tamil | automotive sports fitness entertainment gaming
+film-hero-walk | Film: slow motion walk | film hero slow motion walk rock style | automotive fashion fitness sports
+film-village-hero | Film: village hero | film village hero flute drums | agriculture street_food sports events
+film-love-first-look | Film: first look of love | film love romantic first look flute | wedding jewellery fashion photography
+film-rain-romance | Film: rain and romance | film rain love piano soft | wedding cafe_bakery hotel photography
+film-mother-song | Film: mother and home | film mother family emotional flute | food customer_story healthcare handmade
+film-farewell | Film: farewell | film sad farewell piano violin | short_story ngo realistic
+film-final-fight | Film: the final fight | film fight fast climax brass | sports gaming fitness automotive
+film-suspense | Film: suspense | film suspense mystery thriller tense | short_story science history nature
+film-comedy-scene | Film: comedy scene | film comedy funny playful | comedy home_services pets kids
+film-family-celebration | Film: family celebration | film family celebration indian happy | events food wedding offers
+film-title-grand | Film: grand titles | film title grand opening orchestral | real_estate news history education
+film-winning-moment | Film: the winning moment | film win victory proud march | sports exam_coaching education jobs motivation
+film-royal-court | Film: royal court | film royal palace king indian shehnai | jewellery history wedding hotel
+film-bgm-sad-violin | Film: sad violin | film sad violin emotional | ngo short_story customer_story
+film-street-dance | Film: street dance | film street dance mass party drums | entertainment events music_reel street_food offers
+action-strike | Film: action strike | film action fight fast drums | sports gaming automotive fitness
+battle-ready | Film: battle ready | film battle epic drums hero | sports gaming motivation fitness
+behind-the-sword | Film: behind the sword | film sword history epic | history sports gaming
+brothers-unite | Film: brothers unite | film brothers brave strong | sports motivation ngo history
+desert-conflict | Film: desert chase | film desert chase tense | travel automotive history nature
+final-step | Film: the last step | film last step tense rising | motivation sports exam_coaching
+find-them | Film: the search | film search mystery tense | short_story gaming news science
+hidden-truth | Film: hidden truth | film secret truth mystery | short_story history news law_tax
+horizon-flare | Film: horizon | film horizon wide wonder | travel science nature environment
+land-of-pirates | Film: adventure at sea | film sea pirates adventure | travel kids gaming short_story
+lonely-mountain | Film: lonely mountain | film mountain lonely wide | travel nature motivation history
+mysterious-lights | Film: mysterious lights | film mystery lights night | science short_story nature
+new-hero-in-town | Film: new hero | film hero entry funny brave | comedy sports automotive kids
+night-vigil | Film: night watch | film night quiet tense | short_story photography news
+nomadic-sunset | Film: desert sunset | film sunset desert journey | travel photography nature hotel
+novus-initium | Film: new beginning | film beginning rising hope | motivation education real_estate environment
+one-destination-two-journeys | Film: two journeys | film journey story warm | travel customer_story logistics wedding
+patron-saint-of-heists | Film: the clever plan | film plan clever heist cool | comedy app_demo automotive short_story
+rulers-of-our-lands | Film: rulers | film king rule epic | history real_estate jewellery sports
+spec-ops | Film: mission | film mission tense modern | gaming tech logistics news
+the-crown | Film: the crown | film crown royal grand | jewellery history wedding real_estate
+the-desert | Film: the desert | film desert wide east | travel nature history
+the-drama | Film: the drama | film drama emotional strings | short_story ngo customer_story
+finally-see-the-light | Film: seeing the light | film light hope emotional rising | customer_story healthcare motivation devotional
+uberpunch | Film: power punch | film power punch fast | fitness gaming sports
+video-game-blockbuster | Film: game blockbuster | film game blockbuster epic | gaming sports entertainment
+ice-and-snow | Film: ice and snow | film cold snow wonder | travel nature science
+opener-comedy | Film: comedy opening | film comedy opening funny | comedy behind_scenes kids
 """
+
+# The newer content types share the tracks of the type they sound like
+LIKE = {"street_food": "food", "cafe_bakery": "food", "exam_coaching": "education", "app_demo": "tech", "science": "education", "history": "travel", "wedding": "events",
+        "hotel": "travel", "before_after": "home_decor", "behind_scenes": "tutorial", "customer_story": "realistic", "short_story": "motivation", "photography": "realistic",
+        "music_reel": "entertainment", "gaming": "entertainment", "handmade": "home_decor", "gardening": "nature", "law_tax": "finance", "environment": "ngo",
+        "electronics": "tech", "grocery": "product", "logistics": "automotive", "printing": "product"}
+# The styles in the music list: the first one whose words fit a track
+STYLES = [("film", "Film style", {"film", "cinematic", "trailer"}), ("indian", "Indian", {"indian", "bollywood", "kuthu", "bhangra", "shehnai", "sitar", "santoor", "veena", "bansuri", "garba", "bhajan", "nadaswaram", "temple", "folk"}),
+          ("happy", "Happy and funny", {"happy", "funny", "playful", "cheerful", "cute", "silly", "party", "celebration", "bouncy"}),
+          ("power", "Strong and fast", {"energy", "energetic", "epic", "powerful", "rock", "fast", "sport", "drive", "strong", "heroic"}),
+          ("calm", "Calm and soft", {"calm", "soft", "peaceful", "relax", "relaxed", "relaxing", "gentle", "quiet", "slow", "meditation", "emotional", "romantic"}),
+          ("modern", "Modern beats", {"electronic", "beat", "lofi", "hip", "synth", "modern", "trance", "groove", "urban", "funk", "house"}), ("other", "More", set())]
 
 TRACKS = {}
 for _row in _ROWS.strip().splitlines():
     _name, _label, _words, _types = (x.strip() for x in _row.split("|"))
     TRACKS[_name] = {"label": _label, "words": _words, "types": _types.split()}
+    TRACKS[_name]["types"] += [new for new, old in LIKE.items() if old in TRACKS[_name]["types"] and new not in TRACKS[_name]["types"]]
+    TRACKS[_name]["style"] = next(k for k, _, words in STYLES if k == "other" or words & set(_words.split()))

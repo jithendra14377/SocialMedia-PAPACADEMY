@@ -57,8 +57,8 @@ export default function AnalyticsPage() {
   const from = iso(d?.daily[0]?.day), to = iso(d?.daily.at(-1)?.day);
 
   const cards = d && ([
-    [FileText, "Posts made", d.counts.drafts, d.before.drafts], [Send, "Sent for approval", d.counts.submitted, d.before.submitted],
-    [CheckCircle2, "Posted", d.counts.published + d.counts.partly, d.before.published + d.before.partly], [CircleX, "Failed", d.counts.failed, d.before.failed],
+    [FileText, "Posts made", "/app/content?tab=library", d.counts.drafts, d.before.drafts], [Send, "Sent for approval", "/app/pending", d.counts.submitted, d.before.submitted],
+    [CheckCircle2, "Posted", "/app/content?tab=library&status=published", d.counts.published + d.counts.partly, d.before.published + d.before.partly], [CircleX, "Failed", "/app/content?tab=library&status=failed", d.counts.failed, d.before.failed],
   ] as const);
   const best = d ? d.hours.indexOf(Math.max(...d.hours)) : 0;
   const decided = d ? d.counts.approved + d.counts.rejected : 0;
@@ -84,8 +84,8 @@ export default function AnalyticsPage() {
       {!d ? !error && <p className="sf-panel p-8 text-center text-sm">Loading…</p> : (
         <div className={`space-y-3 ${got!.days !== days ? "opacity-60" : ""}`}>
           <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
-            {cards!.map(([Icon, label, n, old]) => (
-              <section key={label} className="sf-panel p-4"><div className="flex items-center gap-2 text-sm"><Icon className="h-5 w-5 text-purple-300" />{label}</div><div className="mt-1 text-3xl font-bold">{n}</div><div className="text-xs text-violet-200/70">{old} in the {got!.days} days before</div></section>
+            {cards!.map(([Icon, label, href, n, old]) => (
+              <Link key={label} href={href} className="sf-panel block p-4 transition hover:-translate-y-0.5 hover:border-purple-400/60"><div className="flex items-center gap-2 text-sm"><Icon className="h-5 w-5 text-purple-300" />{label}</div><div className="mt-1 text-3xl font-bold">{n}</div><div className="text-xs text-violet-200/70">{old} in the {got!.days} days before</div></Link>
             ))}
           </div>
           <div className="grid gap-3 xl:grid-cols-[1.7fr_1fr]">

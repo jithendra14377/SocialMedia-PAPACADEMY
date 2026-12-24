@@ -17,7 +17,7 @@ export type Style = {
   ours?: { idea: string; opening: string; sound: string; words: string; shots: string[] };
 };
 const LENGTHS = [8, 10, 15, 20, 30];
-const ROWS: [string, string][] = [["first_second", "First second"], ["camera", "Camera"], ["light", "Light"], ["colours", "Colours"], ["people", "People"], ["words_on_screen", "Words on screen"], ["music", "Music"], ["effects", "Sounds"], ["ending", "Ending"]];
+const ROWS: [string, string][] = [["first_second", "First second"], ["camera", "Camera"], ["light", "Light"], ["colours", "Colours"], ["contrast", "Contrast"], ["energy", "Energy"], ["words_on_screen", "Words on screen"], ["music", "Music"], ["effects", "Sounds"], ["ending", "Ending"], ["why_shared", "Why people share it"], ["caption_style", "Caption"], ["search_words", "Search words"]];
 const VIDEO: PostType[] = ["reel", "short", "video"];
 
 export function StyleDialog({ jobId, idea, style, onStyles, onClose, onMade }: {

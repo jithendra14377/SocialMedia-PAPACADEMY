@@ -50,6 +50,7 @@ const EVENT: Record<string, string> = {
 
 export default function BusinessControl() {
   const [tab, setTab] = useState("requests");
+  const [only, setOnly] = useState("all");
   const ov = useApi<Overview>("/super/business/overview", 20000);
   const o = ov.data;
   return (
@@ -63,13 +64,14 @@ export default function BusinessControl() {
         </div>
       </div>
       <div className="grid grid-cols-2 gap-3 md:grid-cols-4 xl:grid-cols-7">
-        {([["Requests waiting", o?.pending, "amber"], ["Warnings today", o?.warnings_today, "red"], ["Not reviewed", o?.unreviewed, "red"],
-          ["Restricted users", o?.restricted, "amber"], ["Suspended users", o?.suspended, "slate"], ["Businesses", o?.businesses, "teal"],
-          ["Users without business", o?.unassigned, "amber"]] as [string, number | undefined, string][]).map(([l, v, t]) => (
-          <div key={l} className="sf-panel px-4 py-3">
+        {([["Requests waiting", o?.pending, "amber", "requests"], ["Warnings today", o?.warnings_today, "red", "warnings"], ["Not reviewed", o?.unreviewed, "red", "warnings"],
+          ["Restricted users", o?.restricted, "amber", "users"], ["Suspended users", o?.suspended, "slate", "users"], ["Businesses", o?.businesses, "teal", "users"],
+          ["Users without business", o?.unassigned, "amber", "users"]] as [string, number | undefined, string, string][]).map(([l, v, t, open]) => (
+          <button key={l} type="button" onClick={() => { setTab(open); setOnly(l.startsWith("Restricted") || l.startsWith("Suspended") ? "restricted" : "all"); }}
+            className="sf-panel px-4 py-3 text-left transition hover:-translate-y-0.5 hover:border-purple-400/60">
             <div className={`text-2xl font-bold ${t === "red" && v ? "text-red-300" : t === "amber" && v ? "text-amber-300" : ""}`}>{v ?? "…"}</div>
             <div className="text-xs text-violet-200/70">{l}</div>
-          </div>
+          </button>
         ))}
       </div>
       <div className="sf-panel p-1.5">
@@ -82,7 +84,7 @@ export default function BusinessControl() {
       </div>
       {tab === "requests" && <Requests onChange={ov.reload} />}
       {tab === "warnings" && <Warnings onChange={ov.reload} />}
-      {tab === "users" && <UsersTree onChange={ov.reload} />}
+      {tab === "users" && <UsersTree key={only} start={only} onChange={ov.reload} />}
       {tab === "report" && <DailyReport />}
     </div>
   );
@@ -261,11 +263,11 @@ function Warnings({ onChange }: { onChange: () => void }) {
 }
 
 // ---------------- Users & restrictions ----------------
-function UsersTree({ onChange }: { onChange: () => void }) {
+function UsersTree({ start, onChange }: { start: string; onChange: () => void }) {
   const { data, error, loading, reload } = useApi<Tree>("/super/business/tree", 30000);
   const flash = useFlash();
   const [q, setQ] = useState("");
-  const [only, setOnly] = useState("all");
+  const [only, setOnly] = useState(start);
   const [edit, setEdit] = useState<TUser | null>(null);
   const [ef, setEf] = useState({ name: "", email: "", phone: "" });
   const [del, setDel] = useState<TUser | null>(null);

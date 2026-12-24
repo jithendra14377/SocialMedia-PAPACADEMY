@@ -2,9 +2,11 @@
 
   1. the agent writes the script as scenes: what we see, the words on screen, the spoken words
   2. every scene gets its own length, so the picture changes together with the voice
-  3. every scene starts from its own sharp still. All stills copy the first one, so the person, product and place stay the same
+  3. every scene is filmed straight from its words. Only with the user's own product photo a clip starts from a picture
   4. every scene becomes its own AI clip (models that cut between shots themselves get the whole script in one request)
-  5. ffmpeg edits it: cut to length, short cross-fades, one colour look, words on screen, fade-out
+  5. clip_check.py looks at each clip: one still picture with a slow zoom is filmed again
+  6. ffmpeg edits it: cut to length, hard cuts, words on screen, fade-out. When a model made one long shot out of several scenes,
+     the edit cuts it into those scenes itself, each with another view
 
 The voice-over and the music are mixed afterwards in media.add_audio.
 """
@@ -14,20 +16,30 @@ import re
 import subprocess
 from concurrent.futures import ThreadPoolExecutor
 
+import clip_check
 import media
 import real_look
 import run_control
 
 CROSS = 0.3                     # seconds of cross-fade between two scenes
 MIN_SCENE = 2.0                 # a shorter scene cannot be understood
+AGAIN = 170                     # seconds that must be left to film a clip a second time
+MOVE = "People and things really move in every shot: somebody does something from the first moment to the last. Not a still picture, not only a camera move. "
+VIEWS = ((1.0, 0.5, 0.5), (1.38, 0.5, 0.36), (1.15, 0.42, 0.5), (1.5, 0.56, 0.6))       # zoom and place of the picture part, for cuts made here
 WORDS_PER_SECOND = 2.1          # calm speaking speed in English and Hindi
 LONG_WORDS = {"te": 1.5, "ta": 1.5, "kn": 1.5}     # these languages have longer words
 
 
+PACE = 2.8                      # seconds for one scene when nothing else is known
+MOST_SCENES = 12
+
+
 def scene_count(seconds: float, every: float = 0) -> int:
-    """About one new scene every 3.5 seconds, like most reels: 10 s = 3 scenes, 15 s = 4, 30 s = 8.
-    every: the pace of a famous post that the user wants to use (seconds between two cuts)."""
-    return max(1, min(8, round(seconds / (max(MIN_SCENE, min(6.0, every)) if every else 3.5))))
+    """How many scenes a video of this length gets: 10 s = 4, 15 s = 5, 20 s = 7, 30 s = 11, from 34 s on 12.
+    every: the pace of the content type or of a famous post (seconds between two cuts). It only makes the cuts a little faster or
+    slower: also when the famous post is one person who talks without a cut, our video stays an edited story of at least 3 scenes."""
+    low = 1 if seconds < 4 else 2 if seconds < 7 else 3
+    return max(low, min(MOST_SCENES, round(seconds / max(MIN_SCENE, min(3.8, every or PACE)))))
 
 
 def max_words(seconds: float, lang: str = "") -> int:
@@ -98,7 +110,8 @@ def _script(scenes, lens, ids):
     for i in ids:
         lines.append(f"[{t:.0f}-{t + lens[i]:.0f}s] {scenes[i]['shot']}")
         t += lens[i]
-    return ("" if real_look.DRAWN.get() else "Real live-action footage. ") + "A video with hard, clean cuts between these shots. " + "\n".join(lines)
+    return (("" if real_look.DRAWN.get() else "Real live-action footage. ") + f"An edited video of {len(ids)} different shots with a hard cut at every new time. Each shot has its own "
+            "place in the scene, camera position and action. Never one long take, never a zoom over a still picture. " + "\n".join(lines))
 
 
 def make_clips(m, make, scenes, lens, aspect, folder, refs=(), extra="", log=print):
@@ -114,37 +127,44 @@ def make_clips(m, make, scenes, lens, aspect, folder, refs=(), extra="", log=pri
     else:
         groups = [[i] for i in range(len(scenes))]
     jobs = [(_script(scenes, lens, g) if len(g) > 1 else scenes[g[0]]["shot"], sum(lens[i] for i in g), scenes[g[0]]["shot"], g) for g in groups]
-    first = media.opening(m, jobs[0][2], aspect, refs)
+    first = media.opening(m, jobs[0][2], aspect, refs)        # "" unless the user attached a photo of the product
 
     def one(k):
         prompt, length, shot, ids = jobs[k]
-        still = first if k == 0 else media.opening(m, shot, aspect, refs, before=first)
-        error = None
+        still = first if k == 0 or not first else media.opening(m, shot, aspect, refs, before=first)
+        error, kept = None, None
         for attempt in range(2):
             try:
                 log(f"[director] {m['id']} scene {k + 1} of {len(jobs)}: {shot[:70]}")
                 raw = make(m, prompt + extra, length + CROSS, aspect, still)
                 if not raw or len(raw) < 5000:
                     raise media.MediaError("the clip came back empty")
-                path = folder / f"scene_{k + 1}.mp4"
+                path = folder / f"scene_{k + 1}{'' if attempt == 0 else '_again'}.mp4"
                 path.write_bytes(raw)
+                if attempt == 0 and run_control.left() > AGAIN and clip_check.only_zooms(path):
+                    media.note(f"{m['id']} scene {k + 1}: only a zoom over one picture, filmed again")
+                    kept, still, prompt = (path, length, ids), "", MOVE + prompt
+                    continue
                 return path, length, ids
             except media.KeyProblem:
+                if kept:
+                    return kept
                 raise
             except media.TooSlow as e:
-                return e
+                return kept or e
             except Exception as e:
                 error, still = e, ""        # the second try uses the words only
                 print(f"[director] scene {k + 1}, try {attempt + 1}: {str(e)[:200]}")
-        return error
+        return kept or error
 
     at_once = max(1, min(len(jobs), 3))
     with ThreadPoolExecutor(max_workers=at_once) as pool:
         got = list(pool.map(run_control.carry(one), range(len(jobs))))
     good = [g for g in got if isinstance(g, tuple)]
-    if len(good) < math.ceil(len(jobs) * 0.6):
+    if len(good) < math.ceil(len(jobs) * 0.5):
         raise next(g for g in got if not isinstance(g, tuple))
-    return good
+    # a part that did not arrive is told with another view of the part before it, so the story and the length stay whole
+    return [g if isinstance(g, tuple) else (min(good, key=lambda x: abs(x[2][0] - jobs[k][3][0]))[0], jobs[k][1], jobs[k][3]) for k, g in enumerate(got)]
 
 
 # ---------------- the words on screen ----------------
@@ -182,20 +202,39 @@ def can_caption() -> bool:
 
 
 # ---------------- the edit ----------------
+def _pieces(clips, lens):
+    """[(file, length, [scene], start in the file, seconds of the file, view)]. A clip that shows several scenes in one long take is cut here."""
+    out, used = [], {}
+    for path, length, ids in clips:
+        have, again = media.clip_seconds(path), used.get(path, 0)
+        used[path] = again + 1
+        if len(ids) > 1 and not clip_check.cuts(path):
+            total, at = sum(lens[i] for i in ids), 0.0
+            for k, i in enumerate(ids):
+                part = have * lens[i] / total
+                out.append((path, length * lens[i] / total, [i], at, part, VIEWS[(k + again) % len(VIEWS)]))
+                at += part
+        else:
+            out.append((path, length, ids, 0.0, have, VIEWS[again % len(VIEWS)]))
+    return out
+
+
 def edit(clips, scenes, lens, seconds, aspect, out, captions=True, own_sound=True):
     """Joins the clips into one video of exactly `seconds` seconds."""
     W, H = media.VIDEO_SIZE.get(aspect, (1080, 1080))
-    n, out = len(clips), out.resolve()
+    clips, out = _pieces(clips, lens), out.resolve()
+    n = len(clips)
     scale = seconds / sum(c[1] for c in clips)             # more than 1 only when a scene was left out
     takes = [c[1] * scale for c in clips]
     cross = min(CROSS if real_look.DRAWN.get() else 0.1, min(takes) / 3) if n > 1 else 0       # filmed reels cut hard
     cmd, parts = [media.ffmpeg_path(), "-y", "-hide_banner"], []
-    for i, (path, _, _) in enumerate(clips):
-        cmd += ["-i", str(path.resolve())]
-        need, have = takes[i] + (cross if i < n - 1 else 0), media.clip_seconds(path)
+    for i, (path, _, _, start, have, (zoom, x, y)) in enumerate(clips):
+        cmd += [*(["-ss", f"{start:.3f}"] if start else []), "-i", str(path.resolve())]
+        need = takes[i] + (cross if i < n - 1 else 0)
         # a clip that is a little too short is slowed down a little; the last picture is held only for what is still missing
         slow = min(1.35, max(1.0, need / max(0.1, have)))
-        parts.append(f"[{i}:v]setpts={slow:.4f}*(PTS-STARTPTS),scale={W}:{H}:force_original_aspect_ratio=increase,crop={W}:{H},fps=25,"
+        closer = "" if zoom == 1 else f"scale={round(W * zoom / 2) * 2}:{round(H * zoom / 2) * 2},crop={W}:{H}:(iw-ow)*{x}:(ih-oh)*{y},"
+        parts.append(f"[{i}:v]setpts={slow:.4f}*(PTS-STARTPTS),scale={W}:{H}:force_original_aspect_ratio=increase,crop={W}:{H},{closer}fps=25,"
                      f"setsar=1,format=yuv420p,tpad=stop_mode=clone:stop_duration=30,"
                      f"trim=0:{need:.3f},setpts=PTS-STARTPTS,settb=AVTB[v{i}]")
         sound = f"[{i}:a]atempo={1 / slow:.4f},aformat=sample_fmts=fltp:sample_rates=44100:channel_layouts=stereo,apad," if own_sound and media.has_sound(path) \
@@ -212,7 +251,7 @@ def edit(clips, scenes, lens, seconds, aspect, out, captions=True, own_sound=Tru
     if captions:
         lines, t = [], 0.0
         at_scale = [x * scale for x in lens]
-        for _, _, ids in clips:
+        for _, _, ids, *_ in clips:
             for i in ids:
                 lines.append((t + 0.25, min(seconds - 0.15, t + at_scale[i] - 0.1), scenes[i]["text"]))
                 t += at_scale[i]

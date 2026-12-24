@@ -4,7 +4,7 @@ What is in this file:
   1. parse_media_request()  reads "2 images, 10 sec video" from the user's prompt
   2. IMAGE_MODELS / VIDEO_MODELS  the models shown in Advanced options > Image / Video
   3. one small function per provider: Cloudflare (pictures) and Agnes AI (pictures and real video). Both are free.
-     Hugging Face (better models, paid with its credits) is in huggingface.py
+     Hugging Face is in huggingface.py; fal.ai, Alibaba Cloud and Zhipu are in more_models.py
   4. make_image() / make_video()  try the chosen model first, then the others as backups
   5. make_video()  joins AI clips with ffmpeg and cuts them to EXACTLY the asked length
 
@@ -35,6 +35,8 @@ def env_int(name, default):
     except ValueError:
         return default
 
+
+import more_models                               # noqa: E402  it uses env() above
 
 MAX_IMAGES = 5                                   # most images one post can have
 MAX_VIDEO_SECONDS = 45                           # longest video
@@ -334,6 +336,7 @@ IMAGE_MODELS = [
      "label": "Leonardo Lucid Origin", "note": "Cloudflare · photo-real, only 3 or 4 free images a day"},
     {"id": "cloudflare:phoenix-1.0", "provider": "cloudflare", "model": "@cf/leonardo/phoenix-1.0",
      "label": "Leonardo Phoenix 1.0", "note": "Cloudflare · strong prompt following"},
+    *more_models.IMAGES,
 ]
 
 VIDEO_MODELS = [
@@ -349,10 +352,11 @@ VIDEO_MODELS = [
      "label": "MiniMax H3 Max", "note": "fal.ai · paid, the fastest: a video in less than a minute, films a whole script of up to 15 s"},
     {"id": "fal:seedance-2.5", "provider": "fal", "model": "seedance-2.5", "clip": 30, "min": 4, "audio": True, "paid": True,
      "multi": True, "label": "Seedance 2.5", "note": "fal.ai · paid, top quality, up to 30 s with several scenes, most expensive"},
+    *more_models.VIDEOS,
     {"id": "pexels:footage", "provider": "pexels", "model": "footage", "clip": 60, "min": 1,
      "label": "Real filmed clips", "note": "Pexels · free and fast, clips filmed by real people, not your own product or place"},
     {"id": "slideshow", "provider": "slideshow", "model": "ffmpeg", "clip": 999,
-     "label": "Picture video", "note": "Free · NOT a real video: Cloudflare pictures with a slow zoom"},
+     "label": "Picture video", "note": "Free · NOT a real video: still pictures with a slow zoom, only made when you pick it"},
 ]
 IMAGE_BY_ID = {m["id"]: m for m in IMAGE_MODELS}
 VIDEO_BY_ID = {m["id"]: m for m in VIDEO_MODELS}
@@ -372,6 +376,8 @@ def provider_ready(provider):
         return huggingface.ready()
     if provider in ("google", "fal"):
         return paid_on(provider)
+    if provider in more_models.KEYS:
+        return more_models.ready(provider)
     return False
 
 
@@ -385,27 +391,37 @@ def _ready(m):
     return provider_ready(m["provider"]) and (not m.get("paid") or paid_on(m["provider"]))
 
 
+NEEDS = {"cloudflare": "CF_ACCOUNT_ID and CF_API_TOKEN", "agnes": "AGNES_API_KEY", "huggingface": "HF_TOKEN", "google": "GEMINI_PAID=1", "fal": "FAL_KEY",
+         "pexels": "PEXELS_API_KEY", **more_models.KEYS}
+
+
+def needs(m) -> str:
+    """The line of .env that switches this model on. "" = it is on."""
+    if provider_ready(m["provider"]) and (not m.get("paid") or paid_on(m["provider"])):
+        return ""
+    return "AGNES_PAID=1" if m["provider"] == "agnes" and m.get("paid") and provider_ready("agnes") else NEEDS.get(m["provider"], "")
+
+
 def media_model_options():
-    """For the Image / Video tabs. Never returns keys."""
+    """For the Image / Video tabs: every model, the ones that are ready first. Never returns keys."""
     def rows(models):
-        models = [m for m in models if not m.get("paid") or paid_on(m["provider"])]      # paid models stay hidden until the owner switches them on
-        return [{"id": m["id"], "label": m["label"], "provider": m["provider"], "note": m["note"],
-                 "ready": _ready(m)} for m in models]
+        return sorted(({"id": m["id"], "label": m["label"], "provider": m["provider"], "note": m["note"], "ready": _ready(m), "paid": bool(m.get("paid")) or m["provider"] == "huggingface",
+                        "needs": needs(m)} for m in models), key=lambda r: not r["ready"])
     return {"image": rows(IMAGE_MODELS), "video": rows(VIDEO_MODELS),
             "limits": {"images": MAX_IMAGES, "seconds": MAX_VIDEO_SECONDS, "min_seconds": MIN_VIDEO_SECONDS},
             "auto": {k: next((m["label"] for m in _chain(k, "auto")), "") for k in ("image", "video")},
             "video_ready": bool(video_chain()), "image_ready": bool(image_chain())}
 
 
-# Auto: Agnes AI makes the pictures and the real videos (free, pictures at 2K), Cloudflare is the
-# backup for pictures; its 4B model comes first because 9B uses up the free day after about 7 pictures. With AGNES_PAID=1 or GEMINI_PAID=1
-# the paid videos come first. Seedance is expensive, so it is used only when a user or the Super Admin picks it. The Super Admin can change the order on
-# Super Admin > Limits and Credits (system settings "media").
-# With HF_IMAGE_MODEL / HF_VIDEO_MODEL in .env that Hugging Face model comes before all of them (huggingface.py).
-# The picture video is used when the user picks it, or as the last spare when no real video is ready in time (VIDEO_SLIDESHOW_FALLBACK=0 switches that off).
-AUTO_IMAGE = ["agnes:image-2.5-flash", "cloudflare:flux-2-klein-4b", "cloudflare:flux-1-schnell", "cloudflare:flux-2-klein-9b",
-              "cloudflare:phoenix-1.0"]
-AUTO_VIDEO = ["google:omni-1.2-flash", "agnes:video-3.0-preview", "agnes:video-2.5", "agnes:video-2.5-flash"]
+# Auto: the models that understand a description best come first, as far as their key is in .env (fal.ai with FAL_KEY, then the paid lines of Google and
+# Agnes AI). Without a paid key Agnes AI makes the pictures and the real videos (free, pictures at 2K), Cloudflare is the backup for pictures; its 4B model
+# comes first because 9B uses up the free day after about 7 pictures. The Super Admin can change the order on Super Admin > Limits and Credits (system settings "media").
+# A model that .env names in HF_IMAGE_MODEL / HF_VIDEO_MODEL comes before all of them, except MiniMax H3 (see huggingface.py).
+# A video is always filmed by a video model. Still pictures with a zoom ("Picture video") are never used by themselves, only when somebody picks them.
+AUTO_IMAGE = ["fal:muse-image-2", "agnes:image-2.5-flash", "cloudflare:flux-2-klein-4b", "cloudflare:flux-1-schnell", "cloudflare:flux-2-klein-9b",
+              "cloudflare:phoenix-1.0", "zhipu:cogview-3-flash"]
+AUTO_VIDEO = ["fal:muse-video-2", "google:omni-1.2-flash", "agnes:video-3.0-preview", "agnes:video-2.5", "alibaba:wan-2.7", "agnes:video-2.5-flash"]
+SPARE_VIDEO = ["zhipu:cogvideox-flash"]
 ORDER: dict = {"image": None, "video": None}   # limits.install() puts a function here that reads the Super Admin's order
 
 
@@ -416,6 +432,8 @@ def auto_order(kind):
     except Exception:
         mine = []
     order = mine or built_in
+    # when the Super Admin's order has no working service in it, or stops at one, the others still help
+    order = order + [i for i in built_in + (SPARE_VIDEO if kind == "video" else []) if i not in order and i in by_id and not by_id[i].get("paid")]
     import huggingface as hf             # a place that the Super Admin gave to the model from .env stays
     return [i for i in hf.FIRST[kind] if i not in order] + order + [i for i in hf.LAST[kind] if i not in order]
 
@@ -426,10 +444,7 @@ def _chain(kind, choice):
     chain += [by_id[i] for i in auto_order(kind) if by_id[i] not in chain]
     if kind == "video" and by_id["pexels:footage"] not in chain:      # when no AI video can be made
         chain.append(by_id["pexels:footage"])
-    chain = [m for m in chain if _ready(m)]
-    if kind == "video" and chain and env("VIDEO_SLIDESHOW_FALLBACK", "1") == "1" and by_id["slideshow"] not in chain and _ready(by_id["slideshow"]) and image_chain():
-        chain.append(by_id["slideshow"])          # only a spare behind a real video service, never the reason why video is offered
-    return chain
+    return [m for m in chain if _ready(m) and (m["id"] != "slideshow" or choice == "slideshow")]
 
 
 def image_chain(choice="auto"):
@@ -456,15 +471,78 @@ class TooSlow(MediaError):
     """The time for this service is over: do not start the same thing again."""
 
 
-SERVICE = {"huggingface": "Hugging Face", "cloudflare": "Cloudflare", "agnes": "Agnes AI", "freesound": "Freesound", "google": "Google", "fal": "fal.ai", "pexels": "Pexels", "sarvam": "Sarvam AI"}
+SERVICE = {"huggingface": "Hugging Face", "cloudflare": "Cloudflare", "agnes": "Agnes AI", "freesound": "Freesound", "google": "Google", "fal": "fal.ai", "pexels": "Pexels", "sarvam": "Sarvam AI",
+           "alibaba": "Alibaba Cloud", "zhipu": "Zhipu"}
+
+
+def note(text: str) -> None:
+    """The last answers of the services, for the owner: storage/logs/services.log. Keys never appear in an answer; anything that looks like one is taken out."""
+    try:
+        f = Path(__file__).parent / "storage" / "logs" / "services.log"
+        f.parent.mkdir(parents=True, exist_ok=True)
+        if f.exists() and f.stat().st_size > 300_000:
+            f.write_text(f.read_text(encoding="utf-8", errors="replace")[-100_000:], encoding="utf-8")
+        text = re.sub(r"[A-Za-z0-9_\-:.]{28,}", "***", " ".join(text.split()))
+        with f.open("a", encoding="utf-8") as h:
+            h.write(f"{time.strftime('%Y-%m-%d %H:%M:%S')} {text}\n")
+    except OSError:
+        pass
+
+
+# ---------------- a service that said no is left alone for a while ----------------
+_RESTING: dict[str, tuple] = {}        # service, or google:model -> (until, what it said)
+
+
+def rest(name: str, seconds: float, error: Exception) -> None:
+    _RESTING[name] = (time.monotonic() + seconds, error)
+
+
+def resting(name: str):
+    """What the service said when its credits were used up a moment ago (then it is not asked again), or None."""
+    until, error = _RESTING.get(name, (0, None))
+    return error if time.monotonic() < until else None
+
+
+def wake(name: str = "") -> None:
+    """After the owner added credits: ask again at once."""
+    for k in list(_RESTING):
+        if not name or k.split(":")[0] == name:
+            _RESTING.pop(k, None)
+
+
+def tell_owner(name: str, text: str) -> None:
+    """One message a day for every Super Admin when the credits or the key of a service stop working."""
+    import media_store
+    if media_store.POOL is None:
+        return
+    try:
+        with media_store.POOL.connection() as conn:
+            conn.execute("INSERT INTO notifications (recipient_kind, recipient_id, kind, tab, text) "
+                         "SELECT 'superadmin', s.superadminid, 'service', 'services', %s FROM superadmins s WHERE s.is_active AND NOT EXISTS ("
+                         "SELECT 1 FROM notifications n WHERE n.recipient_kind='superadmin' AND n.recipient_id=s.superadminid AND n.text=%s "
+                         "AND n.created_at > NOW() - INTERVAL '1 day')", (text, text))
+    except Exception as e:
+        print(f"[media] the Super Admin was not told about {name}: {type(e).__name__}")
 
 
 def _http_error(name, r):
     """The full answer goes to the backend window. The user reads one short sentence."""
+    error = _answer(name, r)
+    if isinstance(error, KeyProblem) and (r.status_code != 403 or "used up" in str(error)):
+        rest(name, 1200, error)
+        tell_owner(name, str(error))
+    return error
+
+
+def _answer(name, r):
     print(f"[media] {name} HTTP {r.status_code}: {r.text[:300]}")
+    note(f"{name} HTTP {r.status_code}: {r.text[:200]}")
     who, code = SERVICE.get(name, name), r.status_code
     if name == "huggingface" and (code == 402 or re.search(r"credit|billing|exceeded your monthly", r.text, re.I) and code in (401, 403, 429)):
         return KeyProblem("The Hugging Face credits are used up. The owner can add credits at huggingface.co/settings/billing.")
+    if code == 402 or (name == "fal" and re.search(r"balance|locked", r.text, re.I)) or (name == "alibaba" and re.search(r"arrear|quota|FreeTier", r.text, re.I)):
+        if name in ("fal", "alibaba"):
+            return KeyProblem(f"The credits at {who} are used up. The owner can add credits in the {who} account.")
     if code in (401, 403):
         return KeyProblem(f"The {who} key in .env is wrong or is not allowed to do this.")
     if code == 402 or (name == "cloudflare" and code == 429 and re.search(r"neuron|allocation|4006", r.text)):
@@ -555,12 +633,16 @@ def image_agnes(m, prompt, w, h, refs=()):
         return _image_from_json(_agnes_picture(m, prompt, ratio, "1K", refs))
 
 
+def from_picture(refs=()) -> bool:
+    """A video is made straight from the words: a clip that starts from a finished still often only moves the camera over it.
+    Only the user's own product photo is a reason to start from a picture. VIDEO_FROM_PICTURE=1 in .env does it for every video."""
+    return bool(refs) or env("VIDEO_FROM_PICTURE") == "1"
+
+
 def first_frame(prompt, ratio, refs=(), same=False):
-    """A sharp still of the scene. The video starts from it, so the subject looks the way the words say.
+    """A sharp still of the scene, for a clip that starts from a picture (from_picture above).
     refs: the user's own product photos, or (same=True) the first scene, so every scene shows the same person, product and place.
     Returns the picture's web address, or "" when it could not be made (then the video is made from the words only)."""
-    if env("VIDEO_FIRST_FRAME", "1") != "1":
-        return ""
     import real_look
     try:
         d = _agnes_picture(IMAGE_BY_ID["agnes:image-2.5-flash"], ("Keep the same people, product, clothes, place and colours as in the reference picture, but show a new camera shot: "
@@ -573,10 +655,10 @@ def first_frame(prompt, ratio, refs=(), same=False):
 
 
 def video_agnes(m, prompt, seconds, aspect, first=None):
-    """first: the still this clip starts from. None = make one here, "" = the words only."""
+    """first: the still this clip starts from. Without one the clip is made from the words."""
     n = max(m["min"], min(m["clip"], int(math.ceil(seconds))))
     ratio = "3:4" if aspect == "4:5" else aspect
-    frame = "" if m.get("text_only") else (first_frame(prompt, ratio) if first is None else first)
+    frame = "" if m.get("text_only") else first or ""
     try:
         return _agnes_clip(m, prompt, n, ratio, frame)
     except (KeyProblem, TooSlow):
@@ -642,7 +724,7 @@ def image_huggingface(m, prompt, w, h):
     return huggingface.image(m, prompt, w, h)
 
 
-IMAGE_FUNCS = {"cloudflare": image_cloudflare, "agnes": image_agnes, "huggingface": image_huggingface}
+IMAGE_FUNCS = {"cloudflare": image_cloudflare, "agnes": image_agnes, "huggingface": image_huggingface, "fal": more_models.image, "zhipu": more_models.image}
 
 
 def video_google(m, prompt, seconds, aspect, first=None):
@@ -652,8 +734,10 @@ def video_google(m, prompt, seconds, aspect, first=None):
 
 def video_fal(m, prompt, seconds, aspect, first=None):
     import studio_tools
+    if m.get("path"):
+        return more_models.video(m, prompt, seconds, aspect)
     if m["model"] == "h3-max":
-        return studio_tools.video_h3_max(m, prompt, seconds, aspect, opening(m, prompt, aspect) if first is None else first)
+        return studio_tools.video_h3_max(m, prompt, seconds, aspect, first or "")
     return studio_tools.video_seedance(m, prompt, seconds, aspect)
 
 
@@ -662,15 +746,19 @@ def video_huggingface(m, prompt, seconds, aspect, first=None):
     return huggingface.video(m, prompt, seconds, aspect, first)
 
 
-VIDEO_FUNCS = {"agnes": video_agnes, "google": video_google, "fal": video_fal, "huggingface": video_huggingface}
+VIDEO_FUNCS = {"agnes": video_agnes, "google": video_google, "fal": video_fal, "huggingface": video_huggingface,
+               "alibaba": more_models.video, "zhipu": more_models.video}
 
 
-def opening(m, prompt, aspect, refs=(), before=""):
+def opening(m, prompt, aspect, refs=(), before="", must=False):
     """The still a clip starts from, made for the video model m. "" = that model works from the words only.
-    before: the opening of the first scene, so that every scene shows the same person, product and place."""
+    before: the opening of the first scene, so that every scene shows the same person, product and place.
+    must: this model cannot make the clip without a picture."""
+    if not before and not must and not from_picture(refs):
+        return ""
     if m["provider"] == "agnes" and not m.get("text_only"):
         return first_frame(prompt, "3:4" if aspect == "4:5" else aspect, [before] if before else refs, same=bool(before))
-    if not m.get("still") or env("VIDEO_FIRST_FRAME", "1") != "1":
+    if not m.get("still"):
         return ""
     import huggingface
     words = ("Keep the same people, product, clothes, place and colours as in the reference picture, but show a new camera shot: " if before
@@ -680,6 +768,11 @@ def opening(m, prompt, aspect, refs=(), before=""):
     except Exception as e:
         print(f"[media] no opening picture, the video is made from the words only: {str(e)[:150]}")
         return ""
+
+
+def shape_name(w, h) -> str:
+    """The name of the nearest usual picture shape, for models that take names and no numbers."""
+    return min(("1:1", "4:5", "3:4", "9:16", "16:9"), key=lambda r: abs(math.log(w / h * int(r.split(":")[1]) / int(r.split(":")[0]))))
 
 
 def cover(img, size):
@@ -756,6 +849,8 @@ def _make_image(prompt, aspect="1:1", choice="auto", refs=(), size=None):
             continue
         run_control.check()
         try:
+            if resting(m["provider"]):
+                raise resting(m["provider"])
             extra = {"refs": refs} if refs and m["provider"] == "agnes" else {}
             return to_jpeg(IMAGE_FUNCS[m["provider"]](m, prompt, w, h, **extra), aspect, size), m["id"]
         except Exception as e:
@@ -891,10 +986,10 @@ def slideshow_clips(image_paths, captions, seconds, aspect, folder):
 
 # How the time of one post is used (run_control.GENERATION_MINUTES, 7 minutes):
 #   the first video service starts at once; when it is not ready after SECOND_SERVICE seconds, the next free one films the same
-#   script next to it and the first finished video is taken; near the end a quick video (filmed clips or moving pictures) is made as
-#   a spare, so the user gets a result in time.
-SECOND_SERVICE = 75
-FREE_SERVICES = {"agnes"}
+#   script next to it (one that costs money after THIRD_SERVICE seconds) and the first finished video is taken; near the end filmed
+#   clips from Pexels are taken as a spare. Still pictures are never sold as a video: without a filmed video the user reads the reason.
+SECOND_SERVICE, THIRD_SERVICE = 75, 130
+FREE_SERVICES = {"agnes", "zhipu", "alibaba"}
 QUICK = {"pexels", "slideshow"}
 
 
@@ -912,13 +1007,16 @@ def make_video(shots, seconds, aspect, choice, folder, image_paths=(), captions=
         raise MediaError("ffmpeg is not installed, so clips can't be joined. Install it and set FFMPEG_PATH in .env")
     chain = video_chain(choice)
     if not chain:
-        raise MediaError("Real video needs the free Agnes AI key. The owner must add AGNES_API_KEY to .env. "
-                         "You can also pick \"Picture video\" in Advanced Options.")
+        raise MediaError("No video service is switched on. The owner must add AGNES_API_KEY (free) or FAL_KEY (best quality) to .env.")
     folder.mkdir(parents=True, exist_ok=True)
     out = folder / "video_1.mp4"
     shots = [s.strip() for s in shots if s and s.strip()] or ["A cinematic shot of the subject"]
     waiting = [m for m in chain if m["provider"] != "pexels" or not refs or choice == m["id"]]      # the user's own product must be in the video
     running, errors, dead, spare, last_start = [], [], set(), None, 0.0
+    for m in waiting:
+        if resting(m["provider"]):
+            dead.add(m["provider"])
+            errors.append(str(resting(m["provider"])))
 
     def begin(m):
         mine = [dict(s) for s in scenes] if scenes else None
@@ -932,6 +1030,7 @@ def make_video(shots, seconds, aspect, choice, folder, image_paths=(), captions=
         path, model_id, n, length, credit = got
         path.replace(out)
         shutil.rmtree(path.parent, ignore_errors=True)
+        note(f"video ready from {model_id}: {n} clips, {length} s")
         if credit and scenes:
             scenes[0]["credit"] = credit
         return out, model_id, n, length
@@ -948,6 +1047,7 @@ def make_video(shots, seconds, aspect, choice, folder, image_paths=(), captions=
                         continue
                     return take(b.result)
                 print(f"[media] video {m['id']} failed: {str(b.error)[:300]}")
+                note(f"video {m['id']} failed: {str(b.error)[:300]}")
                 errors.append(say(b.error))
                 if isinstance(b.error, KeyProblem):
                     dead.add(m["provider"])
@@ -961,7 +1061,7 @@ def make_video(shots, seconds, aspect, choice, folder, image_paths=(), captions=
                 nxt = quick                          # the time is nearly over
             elif not running and waiting:
                 nxt = waiting[0]
-            elif waiting and waiting[0]["provider"] in FREE_SERVICES and time.monotonic() - last_start > SECOND_SERVICE \
+            elif waiting and waiting[0]["provider"] not in QUICK and time.monotonic() - last_start > (SECOND_SERVICE if waiting[0]["provider"] in FREE_SERVICES else THIRD_SERVICE) \
                     and left > quick_seconds(seconds) + 60 and waiting[0]["provider"] not in {x["provider"] for x in slow}:
                 nxt = waiting[0]
             if nxt and (left > 15 or not errors):
@@ -986,7 +1086,7 @@ def _one_video(m, shots, seconds, aspect, folder, image_paths, captions, log, ke
         filming = lambda: run_control.limit(max(5, run_control.left() - 12 - 0.5 * seconds) / 60)       # the rest is for the edit
         if m["provider"] == "slideshow":
             pictures = list(image_paths() if callable(image_paths) else image_paths)
-            story = (scenes or [{"shot": s, "text": ""} for s in shots])[:6]
+            story = scenes or [{"shot": s, "text": ""} for s in shots][:6]
             if len(story) < 2:
                 story = (story * 3)[:max(2, min(3, math.ceil(seconds / 4)))]
             each = [seconds / len(story)] * len(story)

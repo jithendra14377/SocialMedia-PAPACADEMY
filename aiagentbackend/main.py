@@ -23,6 +23,7 @@ from psycopg_pool import ConnectionPool
 from pydantic import BaseModel, Field
 from agent import IMAGE_MIME, PLATFORMS, USE_ATTACHED, brains, model_options, provider_name, settle
 import media
+import media_store
 from media import IMAGE_BY_ID, VIDEO_BY_ID, media_model_options
 from content_types import CONTENT_TYPES
 from publisher import notify, notify_admins, post_code, publish_mode
@@ -78,6 +79,7 @@ async def lifespan(app: FastAPI):
                        if not conn.execute("SELECT to_regclass(%s) IS NOT NULL AS ok", (f"public.{t}",)).fetchone()["ok"]]
         if not missing:
             business.add_columns()
+            media_store.install(pool)
         if missing:
             print("\n" + "=" * 70 + "\n[database] NOT UPDATED YET - missing: " + ", ".join(missing)
                   + "\n[database] Stop the backend and run:  python setup_db.py\n" + "=" * 70 + "\n")
@@ -377,10 +379,15 @@ def login(body: LoginIn, request: Request, response: Response):
     except Exception:
         settings = None
     max_tries = int((settings or {}).get("security", {}).get("max_login_attempts") or 5)
-    FAILS[ip] = [t for t in FAILS[ip] if now - t < 60]
-    if len(FAILS[ip]) >= max_tries:
-        raise HTTPException(429, "Too many attempts. Try again in a minute.")
     email = body.email.strip().lower()
+    who = f"{ip}|{email}"          # one person who forgot the password must not lock out the whole office behind the same internet line
+    for key, most in ((who, max_tries), (ip, max_tries * 6)):
+        FAILS[key] = [t for t in FAILS[key] if now - t < 60]
+        if len(FAILS[key]) >= most:
+            raise HTTPException(429, "Too many attempts. Try again in a minute.")
+    if len(FAILS) > 5000:
+        for key in [k for k, v in list(FAILS.items()) if not v or now - v[-1] > 60]:
+            FAILS.pop(key, None)
     with pool.connection() as conn:
         found = []
         if body.portal != "user":
@@ -404,6 +411,7 @@ def login(body: LoginIn, request: Request, response: Response):
             bcrypt.checkpw(pw_bytes, DUMMY_HASH.encode())  # same timing when the email is unknown
     if not row:
         FAILS[ip].append(now)
+        FAILS[who].append(now)
         first = next(((k, r) for k, r in found if r), None)
         with pool.connection() as conn:
             audit(conn, internal_id(first[0], first[1]["id"]) if first else None,
@@ -879,7 +887,7 @@ def viral_restyle(job_id: int, body: RestyleIn, user=Depends(require_user)):
     options = {"images": 0 if is_video else ((int(old.get("images") or 0) if int(old.get("images") or 0) > 1 else 3) if body.post_format == "carousel" else 1), "video": is_video,
                "seconds": body.seconds, "sound": is_video, "voice": is_video and bool(body.voice_lang), "voice_lang": body.voice_lang, "captions": is_video and body.captions,
                "style": "scenes", "track": "", "aspect": old.get("aspect") or ""}
-    out = _again(full, user, body.post_format, options, viral.viral_study.lessons_for({}, [idea]), viral.viral_style.recipe_for(style))
+    out = _again(full, user, body.post_format, options, viral.viral_study.lessons_for({}, [idea]), viral.viral_style.recipe_for(style, idea))
     with pool.connection() as conn:
         audit(conn, user["id"], "viral_restyled", out["id"], {"from": job_id, "idea": body.id})
     return out
@@ -916,7 +924,7 @@ def _again(full: dict, user: dict, post_format: str, options: dict, lessons: lis
     if plan["video"] and not (media.video_chain(full["video_model"] or "auto") and media.ffmpeg_path()):
         raise HTTPException(409, "Real AI videos are not switched on yet. Please tell your admin.")
     instruction = re.sub(r"(Post type chosen on screen: )[^\n]*", lambda m: f"{m[1]}{media.FORMATS.get(post_format, 'Post')}.", full["instruction"])
-    folder = STORAGE_DIR / "uploads" / f"job_{full['id']}"
+    folder = media_store.folder(STORAGE_DIR / "uploads" / f"job_{full['id']}")
     uploads = [(p.suffix.lower(), p.read_bytes()) for p in sorted(folder.iterdir()) if p.is_file()] if folder.is_dir() else []
     limits.check_can_create(pool, user, new_upload_bytes=sum(len(d) for _, d in uploads), with_video_hint=plan["video"])
     out = _start_job(user, instruction=instruction, prompt=full["user_prompt"] or "", content_type=full["content_type"], model=full["model_choice"] or "auto",
@@ -968,11 +976,8 @@ def read_job(job_id: int, user=Depends(current_user)):
         raw = conn.execute(
             "SELECT id, kind, storage_path FROM assets WHERE job_id=%s ORDER BY id", (job_id,)
         ).fetchall()
-    root = STORAGE_DIR.resolve()
-    assets = []
-    for a in raw:
-        f = (STORAGE_DIR / a["storage_path"]).resolve()
-        assets.append({"id": a["id"], "kind": a["kind"], "missing": not (f.is_relative_to(root) and f.is_file())})
+    gone = media_store.missing([a["storage_path"] for a in raw])
+    assets = [{"id": a["id"], "kind": a["kind"], "missing": a["storage_path"] in gone} for a in raw]
     with pool.connection() as conn:
         line = worker.place_in_line(conn, job_id) if job["gen_state"] == "queued" else 0
         usual = _usual_seconds(conn, job) if job["status"] == "generating" else None
@@ -1173,7 +1178,7 @@ def pictures_to_reel(job_id: int, user=Depends(require_user)):
     if sum(1 for a in have if a["provider"] == "pictures") >= 3:
         raise HTTPException(409, "You already made 3 reels from the pictures of this post. Pick one of them.")
     try:
-        path, seconds = media.pictures_video([STORAGE_DIR / a["storage_path"] for a in chosen[:5]], STORAGE_DIR / f"job_{job_id}",
+        path, seconds = media.pictures_video([media_store.here(STORAGE_DIR / a["storage_path"]) for a in chosen[:5]], STORAGE_DIR / f"job_{job_id}",
                                              about["content_type"] or "", about["topic"])
     except Exception as e:
         print(f"[main] job {job_id} pictures to reel: {e!r}")
@@ -1183,6 +1188,7 @@ def pictures_to_reel(job_id: int, user=Depends(require_user)):
                            (job_id, str(path.relative_to(STORAGE_DIR)).replace("\\", "/"))).fetchone()["id"]
         conn.execute("UPDATE content_jobs SET selected_asset_ids=%s, updated_at=NOW() WHERE id=%s", ([aid], job_id))
         audit(conn, user["id"], "reel_from_pictures", job_id, {"pictures": len(chosen), "seconds": seconds})
+    media_store.keep()
     return {"asset_id": aid, "seconds": seconds}
 
 
@@ -1344,11 +1350,10 @@ def duplicate_job(job_id: int, user=Depends(require_user)):
         assets = conn.execute(
             "SELECT kind, storage_path, provider FROM assets WHERE job_id=%s ORDER BY id", (job_id,)
         ).fetchall()
-        root = STORAGE_DIR.resolve()
         folder = STORAGE_DIR / f"job_{new['id']}"
         for a in assets:
-            src = (STORAGE_DIR / a["storage_path"]).resolve()
-            if not src.is_relative_to(root) or not src.is_file():
+            src = media_store.here(STORAGE_DIR / a["storage_path"])
+            if not src:
                 continue
             folder.mkdir(parents=True, exist_ok=True)
             dst = folder / src.name
@@ -1358,6 +1363,7 @@ def duplicate_job(job_id: int, user=Depends(require_user)):
                 (new["id"], a["kind"], str(dst.relative_to(STORAGE_DIR)).replace("\\", "/"), a["provider"]),
             )
         audit(conn, user["id"], "job_duplicated", new["id"], {"from": job_id})
+    media_store.keep()
     return {"id": new["id"]}
 
 @app.delete("/api/jobs/{job_id}")
@@ -1476,8 +1482,8 @@ def asset_file(asset_id: int, download: int = 0, user=Depends(current_user)):
                          or (user["kind"] == "admin" and asset["owner_admin"] == admin_id_of(user))):
         raise HTTPException(404, "Not found.")
 
-    path = (STORAGE_DIR / asset["storage_path"]).resolve()
-    if not path.is_relative_to(STORAGE_DIR.resolve()) or not path.is_file():
+    path = media_store.here(STORAGE_DIR / asset["storage_path"])
+    if not path:
         raise HTTPException(404, "Not found.")
 
     media = "video/mp4" if asset["kind"] == "video" else (mimetypes.guess_type(str(path))[0] or "image/jpeg")
@@ -1653,6 +1659,9 @@ async def upload_logo(file: UploadFile = File(...), user=Depends(require_manager
     cur = get_ws()
     cur["logo"] = f"brand/logo{ext}"
     save_ws(cur, user["id"])
+    with pool.connection() as conn:
+        media_store.forget(conn, "brand/logo.")
+    media_store.keep()
     return {"ok": True}
 
 
@@ -1661,8 +1670,8 @@ def get_logo(user=Depends(current_user)):
     rel = get_ws().get("logo")
     if not rel:
         raise HTTPException(404, "No logo yet.")
-    path = (STORAGE_DIR / rel).resolve()
-    if not path.is_relative_to(STORAGE_DIR.resolve()) or not path.is_file():
+    path = media_store.here(STORAGE_DIR / rel)
+    if not path:
         raise HTTPException(404, "No logo yet.")
     return FileResponse(path, media_type="image/png" if path.suffix == ".png" else "image/jpeg",
                         headers={"Cache-Control": "no-cache"})
@@ -1687,6 +1696,8 @@ async def upload_photo(file: UploadFile = File(...), user=Depends(current_user))
         s = _user_settings(conn, user["id"])
         s["photo"] = f"avatars/user_{user['id']}{ext}"
         _save_user_settings(conn, user["id"], s)
+        media_store.forget(conn, f"avatars/user_{user['id']}.")
+    media_store.keep()
     return {"ok": True}
 
 
@@ -1695,8 +1706,8 @@ def _photo_response(uid: int):
         rel = _user_settings(conn, uid).get("photo")
     if not rel:
         raise HTTPException(404, "No photo.")
-    path = (STORAGE_DIR / rel).resolve()
-    if not path.is_relative_to(STORAGE_DIR.resolve()) or not path.is_file():
+    path = media_store.here(STORAGE_DIR / rel)
+    if not path:
         raise HTTPException(404, "No photo.")
     return FileResponse(path, media_type="image/png" if path.suffix == ".png" else "image/jpeg",
                         headers={"Cache-Control": "no-cache"})
@@ -1839,7 +1850,7 @@ TAB_HREF = {
     "admin": {"approvals": "/admin/approvals", "support": "/admin/support", "users": "/admin/users",
               "moderation": "/admin/moderation", "usage": "/admin/usage", "billing": "/admin/plans",
               "permissions": "/super/permissions", "access": "/admin/dashboard", "business": "/admin/users"},
-    "superadmin": {"permissions": "/super/permissions", "access": "/super/permissions", "users": "/super/users",
+    "superadmin": {"services": "/admin/ai-models", "permissions": "/super/permissions", "access": "/super/permissions", "users": "/super/users",
                    "admins": "/super/admins", "support": "/admin/support", "approvals": "/admin/approvals",
                    "business": "/super/business"},
 }
@@ -2013,16 +2024,12 @@ def health_items(db_ms: int | None = None):
 
 # ---------------- Edit and clean up content ----------------
 def _missing_jobs(conn, ids: list) -> set:
-    """Ids of jobs that have at least one image or video file missing from the storage folder."""
+    """Ids of jobs with at least one image or video that is neither in the database nor in the storage folder."""
     if not ids:
         return set()
-    root = STORAGE_DIR.resolve()
-    bad = set()
-    for p in conn.execute("SELECT job_id, storage_path FROM assets WHERE job_id = ANY(%s)", (ids,)).fetchall():
-        f = (STORAGE_DIR / p["storage_path"]).resolve()
-        if not f.is_relative_to(root) or not f.is_file():
-            bad.add(p["job_id"])
-    return bad
+    rows = conn.execute("SELECT job_id, storage_path FROM assets WHERE job_id = ANY(%s)", (ids,)).fetchall()
+    gone = media_store.missing([p["storage_path"] for p in rows])
+    return {p["job_id"] for p in rows if p["storage_path"] in gone}
 
 
 class JobEdit(BaseModel):
@@ -2033,7 +2040,7 @@ class JobEdit(BaseModel):
 
 
 @app.put("/api/jobs/{job_id}")
-def edit_job(job_id: int, body: JobEdit, user=Depends(current_user)):
+def save_job_text(job_id: int, body: JobEdit, user=Depends(current_user)):
     job = get_job_or_404(job_id, user)
     if job["status"] in ("generating", "publishing", "published"):
         raise HTTPException(409, "This item cannot be edited right now.")
@@ -2081,7 +2088,7 @@ def edit_job(job_id: int, body: JobEdit, user=Depends(current_user)):
 
 @app.post("/api/jobs/cleanup-missing")
 def cleanup_missing(user=Depends(current_user)):
-    """Delete this user's items whose image or video files are gone from the storage folder."""
+    """Delete this user's items whose image or video files are gone from the database and the storage folder."""
     with pool.connection() as conn:
         ids = [r["id"] for r in conn.execute(
             "SELECT id FROM content_jobs WHERE owner_id=%s AND status <> 'generating'", (user["id"],)).fetchall()]

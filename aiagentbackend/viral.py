@@ -30,7 +30,7 @@ from openai import OpenAI
 from psycopg.types.json import Jsonb
 from pydantic import BaseModel, Field
 
-from agent import PLATFORMS, brains
+from agent import PLATFORMS, awake_brains, tired
 from social_oauth import access_token, graph_version
 
 QUEUE = ThreadPoolExecutor(max_workers=int(os.environ.get("VIRAL_PARALLEL", "2") or 2), thread_name_prefix="viral")
@@ -53,7 +53,7 @@ def _now():
 def ask_json(system: str, user: str) -> dict:
     """Ask the first LLM that answers and return its JSON. Raises RuntimeError if none answers."""
     last = "No AI text model is configured (LLM_1_KEY, LLM_1_URL, LLM_1_MODEL)."
-    for b in brains():
+    for b in awake_brains():
         for m in b["models"]:
             try:
                 c = OpenAI(api_key=b["key"], base_url=b["url"], timeout=60.0, max_retries=1)
@@ -66,6 +66,7 @@ def ask_json(system: str, user: str) -> dict:
                     raise ValueError("no JSON in the answer")
                 return json.loads(text[start:end + 1])
             except Exception as e:  # bad key, overloaded, bad JSON: try the next model
+                tired(m, e)
                 last = f"{m}: {type(e).__name__}: {str(e)[:200]}"
                 print(f"[viral] {last}")
     raise RuntimeError(last)

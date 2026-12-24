@@ -1,7 +1,7 @@
 """Background music and sound effects for the videos.
 
 Everything here works without a key, without the internet and without a daily limit:
-  audio/music     164 tracks that ship with the app, sorted by content type in music_tracks.py
+  audio/music     208 tracks that ship with the app, sorted by content type and style in music_tracks.py
   audio/effects   26 sound effects that ship with the app
   storage/music   the owner's own tracks (or the folder in MUSIC_LIBRARY_DIR); they are offered in the same list
 """
@@ -15,7 +15,7 @@ from pydantic import BaseModel, Field
 
 import topics
 from content_types import CONTENT_TYPES
-from music_tracks import TRACKS
+from music_tracks import STYLES, TRACKS
 
 HERE = Path(__file__).resolve().parent
 AUDIO_EXT = (".mp3", ".wav", ".m4a", ".aac", ".ogg")
@@ -47,10 +47,10 @@ def tracks() -> dict[str, dict]:
     """Every track a user can pick: {id: {label, own, path, words}}. The owner's own files come first."""
     out = {}
     for p in _files(own_folder()):
-        out[f"own:{p.name}"] = {"types": [], "label": re.sub(r"[-_]+", " ", p.stem).strip().capitalize()[:60], "own": True, "path": p, "words": _words(p.stem.replace("_", " "))}
+        out[f"own:{p.name}"] = {"types": [], "style": "", "label": re.sub(r"[-_]+", " ", p.stem).strip().capitalize()[:60], "own": True, "path": p, "words": _words(p.stem.replace("_", " "))}
     for p in _files(HERE / "audio" / "music"):
-        t = TRACKS.get(p.stem) or {"label": p.stem.replace("-", " ").capitalize(), "words": p.stem.replace("-", " "), "types": []}
-        out[p.stem] = {"label": t["label"], "own": False, "path": p, "words": _words(t["words"]), "types": t["types"]}
+        t = TRACKS.get(p.stem) or {"label": p.stem.replace("-", " ").capitalize(), "words": p.stem.replace("-", " "), "types": [], "style": "other"}
+        out[p.stem] = {"label": t["label"], "own": False, "path": p, "words": _words(t["words"]), "types": t["types"], "style": t["style"]}
     return out
 
 
@@ -107,14 +107,15 @@ def build_router(require_user) -> APIRouter:
     def music(user=Depends(require_user)):
         import studio_tools
         return [{**t, "own": False, "ai": True} for t in studio_tools.music_tools()] + \
-            [{"id": k, "label": t["label"], "own": t["own"], "ai": False, "types": t["types"]} for k, t in tracks().items()]
+            [{"id": k, "label": t["label"], "own": t["own"], "ai": False, "types": t["types"], "style": t["style"]} for k, t in tracks().items()]
 
     @r.post("/api/music/type")
     def music_type(body: MusicIn, user=Depends(require_user)):
         """The content type whose tracks are shown first, read from the chosen type or from the user's words."""
         key, found = type_for(body.content_type, body.prompt)
         have = {k for t in tracks().values() for k in t["types"]}
-        return {"type": key, "found": found, "types": [{"key": k, "label": v["label"]} for k, v in CONTENT_TYPES.items() if k in have]}
+        return {"type": key, "found": found, "types": [{"key": k, "label": v["label"]} for k, v in CONTENT_TYPES.items() if k in have],
+                "styles": [{"key": k, "label": label} for k, label, _ in STYLES]}
 
     @r.get("/api/music/{track_id}/file")
     def listen(track_id: str, user=Depends(require_user)):

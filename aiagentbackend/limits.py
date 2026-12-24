@@ -8,14 +8,12 @@ skipped by the agent. install(pool) is called once from main.py; it wraps agent.
 """
 import time
 from datetime import datetime, timezone
-from pathlib import Path
 
 from fastapi import HTTPException
 
 import agent
 import media
 from settings_mail import get_system
-STORAGE_DIR = Path(__file__).resolve().parent / "storage"
 LIMIT_KEYS = ["ai_content", "video", "social_accounts", "workflows", "storage_gb", "api_requests", "team_members"]
 FREE_LIMITS = {"ai_content": 50, "video": 10, "social_accounts": 5, "workflows": 3, "storage_gb": 1,
                "api_requests": 50000, "team_members": 1}
@@ -38,28 +36,13 @@ def plan_for(conn, plan_name: str) -> dict:
 
 
 def storage_by_user(pool, max_age: float = 60.0) -> tuple[dict, int]:
-    """Bytes on disk per user (their generated media and uploads), and the whole storage folder."""
+    """Bytes in the database per user (their pictures, videos and attachments), and of everybody together."""
     if time.time() - _size_cache["at"] < max_age:
         return _size_cache["by_user"], _size_cache["total"]
-    root = STORAGE_DIR.resolve()
-    by_user: dict = {}
     with pool.connection() as conn:
-        rows = conn.execute("SELECT j.owner_id, a.storage_path FROM assets a JOIN content_jobs j ON j.id = a.job_id").fetchall()
-        owners = {r["id"]: r["owner_id"] for r in conn.execute("SELECT id, owner_id FROM content_jobs").fetchall()}
-    for r in rows:
-        f = (STORAGE_DIR / r["storage_path"]).resolve()
-        if f.is_relative_to(root) and f.is_file():
-            by_user[r["owner_id"]] = by_user.get(r["owner_id"], 0) + f.stat().st_size
-    up = STORAGE_DIR / "uploads"
-    if up.is_dir():
-        for d in up.glob("job_*"):
-            try:
-                owner = owners.get(int(d.name[4:]))
-            except ValueError:
-                continue
-            if owner:
-                by_user[owner] = by_user.get(owner, 0) + sum(f.stat().st_size for f in d.rglob("*") if f.is_file())
-    total = sum(f.stat().st_size for f in STORAGE_DIR.rglob("*") if f.is_file()) if STORAGE_DIR.exists() else 0
+        by_user = {r["owner_id"]: r["n"] for r in conn.execute(
+            "SELECT j.owner_id, SUM(m.bytes)::bigint AS n FROM media_files m JOIN content_jobs j ON j.id = m.job_id GROUP BY j.owner_id").fetchall()}
+        total = conn.execute("SELECT COALESCE(SUM(bytes),0)::bigint AS n FROM media_files").fetchone()["n"]
     _size_cache.update(at=time.time(), by_user=by_user, total=total)
     return by_user, total
 

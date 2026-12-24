@@ -21,11 +21,12 @@ from psycopg.types.json import Jsonb
 from pydantic import BaseModel
 
 import media
+import media_store
 import limits
 import business
 import reports as excel
-from accounts import admin_id_of, can_manage_user, clean_phone, is_super, owner_scope, users_scope
-from settings_mail import APP_NAME, email_welcome, login_url, send_mail, smtp_config, smtp_ready
+from accounts import admin_id_of, can_manage_user, clean_phone, is_super, users_scope
+from settings_mail import APP_NAME, email_welcome, login_url, send_mail, smtp_ready
 from settings_mail import SYSTEM_DEFAULTS, get_system, get_workspace, save_system
 
 STORAGE_DIR = Path(__file__).resolve().parent / "storage"
@@ -110,11 +111,11 @@ def risk_of(texts: list, words: list) -> dict:
     return {"level": level, "score": score, "words": found, "groups": groups}
 
 
-def dir_size(p: Path) -> int:
-    return sum(f.stat().st_size for f in p.rglob("*") if f.is_file()) if p.exists() else 0
-
-
 # ---------------- request bodies ----------------
+class StartFreshIn(BaseModel):
+    confirm: str = ""
+
+
 class NewUserIn(BaseModel):
     name: str
     email: str
@@ -570,6 +571,7 @@ def build_router(pool, require_super, audit, notify, notify_admins, check_passwo
                 raise HTTPException(409, "This user has content that is being made or posted right now. Try again in a minute.")
             conn.execute("DELETE FROM notifications WHERE recipient_kind='user' AND recipient_id=%s", (uid,))
             conn.execute("DELETE FROM account_settings WHERE account_kind='user' AND account_id=%s", (uid,))
+            media_store.forget(conn, f"avatars/user_{uid}.")
             conn.execute("DELETE FROM users WHERE userid=%s", (uid,))   # posts, accounts, tickets ... go with it
             audit(conn, user["id"], "user_deleted", None, {"user_id": uid, "email": u["useremail"], "content_deleted": len(jobs)})
         for jid in jobs:
@@ -968,11 +970,8 @@ def build_router(pool, require_super, audit, notify, notify_admins, check_passwo
                 "LEFT JOIN admins sa ON sa.adminid=a.actor_admin_id LEFT JOIN superadmins sp ON sp.superadminid=a.actor_superadmin_id "
                 "WHERE a.job_id=%s AND a.action='moderation_note' ORDER BY a.created_at DESC", (job_id,)).fetchall()
             posts = conn.execute("SELECT platform, status, account_name FROM platform_posts WHERE job_id=%s", (job_id,)).fetchall()
-        sizes = {}
-        for a in assets:
-            f = (STORAGE_DIR / a["storage_path"]).resolve()
-            sizes[a["id"]] = f.stat().st_size if f.is_file() else None
-        out_assets = [{"id": a["id"], "kind": a["kind"], "bytes": sizes[a["id"]], "name": Path(a["storage_path"]).name} for a in assets]
+            sizes = media_store.sizes(conn, [a["storage_path"] for a in assets])
+        out_assets = [{"id": a["id"], "kind": a["kind"], "bytes": sizes.get(a["storage_path"]), "name": Path(a["storage_path"]).name} for a in assets]
         risk = risk_of([j["seo_title"], j["instruction"], j["description"], " ".join(j["hashtags"] or [])], s["blocked_words"])
         j.pop("instruction", None)
         return {**j, "assets": out_assets, "risk": risk, "notes": notes, "posts": posts}
@@ -1077,7 +1076,7 @@ def build_router(pool, require_super, audit, notify, notify_admins, check_passwo
             p["models"] += 1
             p["ready"] += 1 if x["status"] == "active" else 0
         est_cost = sum((x["usage_30d"] or 0) * (x["cost_per_1k"] or 0) / 1000 for x in items)
-        return {"items": items, "providers": list(providers.values()),
+        return {"items": items, "providers": list(providers.values()), "can_change": is_super(user),
                 "kpi": {"total": len(items), "active": sum(1 for x in items if x["status"] == "active"),
                         "requests": prev["a"], "requests_delta": delta(prev["a"], prev["b"]),
                         "auto_jobs": auto_jobs, "failed_pct": round(fail["f"] * 100 / fail["t"], 1) if fail["t"] else None,
@@ -1105,17 +1104,24 @@ def build_router(pool, require_super, audit, notify, notify_admins, check_passwo
                 "cost_per_1k=EXCLUDED.cost_per_1k, notes=EXCLUDED.notes, updated_at=NOW()",
                 (model_id, vals["enabled"], vals["monthly_quota"], vals["cost_per_1k"], vals["notes"]))
             audit(conn, user["id"], "ai_model_updated", None, {"model": model_id, "enabled": vals["enabled"]})
-        limits.clear_cache()
+        limits.clear_switch_cache()
         return {"ok": True}
 
     @r.post("/ai-models/test")
     def test_model(body: TestModelIn, user=Depends(require_super)):
-        """Sends one tiny request to a text model and times it. Image and video models are tested by making a post."""
+        """Sends one tiny request to a text model and times it. A picture or video model makes one real test file in the background."""
         from openai import OpenAI
+        import service_check
+        if service_check.model(body.model_id)[0]:
+            only_super(user)                     # some of these cost the owner money
+            try:
+                return service_check.start(body.model_id)
+            except ValueError as e:
+                raise HTTPException(400, str(e))
         idx, _, model = body.model_id.partition(":")
         brain = next((b for b in limits.all_brains() if str(b["idx"]) == idx and model in b["models"]), None)
         if not brain:
-            raise HTTPException(400, "Only text models can be tested here. Test image and video models by making a post.")
+            raise HTTPException(400, "This model cannot be tested.")
         t = time.perf_counter()
         try:
             c = OpenAI(api_key=brain["key"], base_url=brain["url"], timeout=30, max_retries=0)
@@ -1125,6 +1131,25 @@ def build_router(pool, require_super, audit, notify, notify_admins, check_passwo
             return {"ok": True, "reply": text, "ms": round((time.perf_counter() - t) * 1000)}
         except Exception as e:
             return {"ok": False, "error": f"{type(e).__name__}: {str(e)[:200]}", "ms": round((time.perf_counter() - t) * 1000)}
+
+    @r.get("/ai-models/test")
+    def test_state(model_id: str, user=Depends(require_super)):
+        import service_check
+        return service_check.state(model_id)
+
+    @r.get("/ai-models/test-file")
+    def test_file(model_id: str, user=Depends(require_super)):
+        import service_check
+        f = service_check.file(model_id)
+        if not f:
+            raise HTTPException(404, "There is no test file for this model.")
+        return FileResponse(f, headers={"Cache-Control": "no-store"})
+
+    @r.get("/ai-models/services")
+    def services(user=Depends(require_super)):
+        """Is every picture and video service reachable with its key? Costs nothing."""
+        import service_check
+        return {"services": service_check.keys(), "log": service_check.last_lines() if is_super(user) else []}
 
     @r.get("/integrations")
     def integrations(q: str = "", category: str = "", page: int = 1, per_page: int = 8, user=Depends(require_super)):
@@ -1328,6 +1353,8 @@ def build_router(pool, require_super, audit, notify, notify_admins, check_passwo
         smtp["has_password"] = bool(smtp.pop("password_enc", "") or os.environ.get("SMTP_PASSWORD"))
         if not is_super(user):           # admins may look at settings, only the super admin changes them
             smtp = {"has_password": smtp["has_password"], "host": "", "username": ""}
+        with pool.connection() as conn:
+            stored = media_store.totals(conn)
         BACKUP_DIR.mkdir(parents=True, exist_ok=True)
         backups = sorted(({"name": f.name, "bytes": f.stat().st_size,
                            "created_at": datetime.fromtimestamp(f.stat().st_mtime, timezone.utc)}
@@ -1337,7 +1364,21 @@ def build_router(pool, require_super, audit, notify, notify_admins, check_passwo
                               "timezone": ws.get("timezone", "Asia/Kolkata"), "has_logo": bool(ws.get("logo"))},
                 "env": {"token_key": bool(os.environ.get("TOKEN_KEY")), "smtp_env": bool(os.environ.get("SMTP_HOST")),
                         "email_ready": smtp_ready(pool), "publish_mode": os.environ.get("PUBLISH_MODE", "dry_run")},
-                "health": health_items(), "backups": backups}
+                "health": health_items(), "backups": backups, "media": stored}
+
+    @r.post("/system-settings/start-fresh")
+    def start_fresh(body: StartFreshIn, user=Depends(require_super)):
+        """Deletes every post, picture and video of everybody. The next post is POST-100001. This cannot be undone."""
+        only_super(user)
+        if body.confirm.strip() != "DELETE ALL":
+            raise HTTPException(400, "Type DELETE ALL to confirm.")
+        try:
+            with pool.connection() as conn:
+                gone = media_store.start_fresh(conn)
+                audit(conn, user["id"], "started_fresh", None, gone)
+        except RuntimeError as e:
+            raise HTTPException(409, str(e))
+        return {"ok": True, **gone, "files": media_store.clear_files()}
 
     @r.put("/system-settings")
     def save_system_settings(body: dict, user=Depends(require_super)):
@@ -1392,11 +1433,11 @@ def build_router(pool, require_super, audit, notify, notify_admins, check_passwo
     @r.post("/backups")
     def create_backup(user=Depends(require_super)):
         only_super(user)
-        """A JSON copy of every table (passwords stay hashed). Saved in storage/backups/."""
+        """A JSON copy of every table (passwords stay hashed) without the pictures and videos: those are saved with pg_dump. Saved in storage/backups/."""
         BACKUP_DIR.mkdir(parents=True, exist_ok=True)
         out = {"created_at": now().isoformat(), "tables": {}}
         with pool.connection() as conn:
-            tables = [x["tablename"] for x in conn.execute("SELECT tablename FROM pg_tables WHERE schemaname='public' ORDER BY 1").fetchall()]
+            tables = [x["tablename"] for x in conn.execute("SELECT tablename FROM pg_tables WHERE schemaname='public' AND tablename <> 'media_files' ORDER BY 1").fetchall()]
             for t in tables:
                 out["tables"][t] = conn.execute(f'SELECT * FROM "{t}"').fetchall()
         name = f"backup_{now().strftime('%Y%m%d_%H%M%S')}.json"

@@ -45,8 +45,8 @@ export default function TemplatesPage() {
       <ErrorNote text={error} />
       <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-5">
         <Kpi icon={Layers} label="Total Templates" value={num(d.kpi.total)} sub={<span className="text-xs text-violet-200/65">{num(d.kpi.active)} active</span>} />
-        <Kpi icon={PlayCircle} label="Runs (30 days)" value={num(d.kpi.runs_30d)} delta={d.kpi.runs_delta} spark={d.series.runs} color={PAP.blue} />
-        <Kpi icon={Users} label="Users Using Templates" value={num(d.kpi.users)} color={PAP.gold} sub={<span className="text-xs text-violet-200/65">All time</span>} />
+        <Kpi icon={PlayCircle} label="Runs (30 days)" href="/admin/usage" value={num(d.kpi.runs_30d)} delta={d.kpi.runs_delta} spark={d.series.runs} color={PAP.blue} />
+        <Kpi icon={Users} label="Users Using Templates" href="/admin/users" value={num(d.kpi.users)} color={PAP.gold} sub={<span className="text-xs text-violet-200/65">All time</span>} />
         <Kpi icon={Clock} label="Avg. Run Time" value={duration(d.kpi.avg_seconds)} color={PAP.mint} sub={<span className="text-xs text-violet-200/65">From start to finished content</span>} />
         <Kpi icon={Workflow} label="Success Rate" value={d.kpi.success_rate == null ? "—" : `${d.kpi.success_rate}%`} color={PAP.green} sub={<span className="text-xs text-violet-200/65">Runs that finished without failing</span>} />
       </div>

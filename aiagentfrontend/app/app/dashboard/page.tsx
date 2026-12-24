@@ -30,13 +30,13 @@ type Overview = {
 };
 type Template = { id: number; name: string; description: string; post_format: string; platforms: string[]; is_popular: boolean };
 
-const KPIS: { key: keyof Overview["kpi"]; label: string; Icon: LucideIcon; color: string }[] = [
-  { key: "content", label: "Total Content", Icon: FileText, color: PAP.teal },
-  { key: "videos", label: "Videos Generated", Icon: Video, color: PAP.blue },
-  { key: "images", label: "Images Generated", Icon: ImageIcon, color: PAP.gold },
-  { key: "executions", label: "AI Executions", Icon: Zap, color: PAP.mint },
-  { key: "workflows", label: "Workflows Run", Icon: Workflow, color: PAP.amber },
-  { key: "scheduled", label: "Scheduled Posts", Icon: CalendarClock, color: "#8aa1c4" },
+const KPIS: { key: keyof Overview["kpi"]; href: string; label: string; Icon: LucideIcon; color: string }[] = [
+  { key: "content", href: "/app/content?tab=library", label: "Total Content", Icon: FileText, color: PAP.teal },
+  { key: "videos", href: "/app/content?tab=library&kind=videos", label: "Videos Generated", Icon: Video, color: PAP.blue },
+  { key: "images", href: "/app/content?tab=library&kind=images", label: "Images Generated", Icon: ImageIcon, color: PAP.gold },
+  { key: "executions", href: "/app/agents", label: "AI Executions", Icon: Zap, color: PAP.mint },
+  { key: "workflows", href: "/app/workflow", label: "Workflows Run", Icon: Workflow, color: PAP.amber },
+  { key: "scheduled", href: "/app/calendar", label: "Scheduled Posts", Icon: CalendarClock, color: "#8aa1c4" },
 ];
 const ACTIONS: { label: string; note: string; href: string; Icon: LucideIcon; color: string }[] = [
   { label: "AI Content Generator", note: "Captions, posts and blogs", href: "/app/content", Icon: PenLine, color: PAP.teal },
@@ -120,10 +120,10 @@ export default function HomePage() {
 
       {/* KPI cards */}
       <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3 2xl:grid-cols-6">
-        {KPIS.map(({ key, label, Icon, color }) => {
+        {KPIS.map(({ key, href, label, Icon, color }) => {
           const k = d.kpi[key];
           return (
-            <div key={key} className="sf-panel p-4">
+            <Link key={key} href={href} className="sf-panel block p-4 transition hover:-translate-y-0.5 hover:border-purple-400/60">
               <div className="flex items-center gap-2 text-sm text-violet-200/80">
                 <span className="grid h-8 w-8 place-items-center rounded-lg" style={{ background: `${color}22`, color }}><Icon className="h-4 w-4" /></span>
                 {label}
@@ -139,7 +139,7 @@ export default function HomePage() {
                   </span>
                 )}
               </div>
-            </div>
+            </Link>
           );
         })}
       </div>

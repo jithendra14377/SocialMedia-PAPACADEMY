@@ -58,11 +58,11 @@ export default function ModerationPage() {
       <ErrorNote text={error} />
       {!d ? <Loading /> : (
         <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-5">
-          <Kpi icon={FileText} label="Total Content" value={num(d.kpi.total)} delta={d.kpi.total_delta} />
-          <Kpi icon={ShieldAlert} label="Pending Review" value={num(c!.pending)} color={PAP.amber} sub={<span className="text-xs text-violet-200/65">Waiting in Approval Workflows</span>} />
-          <Kpi icon={CheckCircle2} label="Approved" value={num(c!.approved)} color={PAP.green} sub={<span className="text-xs text-violet-200/65">{c!.all ? Math.round((c!.approved / c!.all) * 100) : 0}% of all content</span>} />
-          <Kpi icon={XCircle} label="Rejected" value={num(c!.rejected)} color={PAP.red} sub={<span className="text-xs text-violet-200/65">{c!.all ? Math.round((c!.rejected / c!.all) * 100) : 0}% of all content</span>} />
-          <Kpi icon={Flag} label="Flagged" value={num(c!.flagged)} color={PAP.gold} sub={<span className="text-xs text-violet-200/65">{d.kpi.low_risk_pct}% of content is low risk</span>} />
+          <Kpi icon={FileText} label="Total Content" onClick={() => { setTab("all"); setPage(1); }} value={num(d.kpi.total)} delta={d.kpi.total_delta} />
+          <Kpi icon={ShieldAlert} label="Pending Review" onClick={() => { setTab("pending"); setPage(1); }} value={num(c!.pending)} color={PAP.amber} sub={<span className="text-xs text-violet-200/65">Waiting in Approval Workflows</span>} />
+          <Kpi icon={CheckCircle2} label="Approved" onClick={() => { setTab("approved"); setPage(1); }} value={num(c!.approved)} color={PAP.green} sub={<span className="text-xs text-violet-200/65">{c!.all ? Math.round((c!.approved / c!.all) * 100) : 0}% of all content</span>} />
+          <Kpi icon={XCircle} label="Rejected" onClick={() => { setTab("rejected"); setPage(1); }} value={num(c!.rejected)} color={PAP.red} sub={<span className="text-xs text-violet-200/65">{c!.all ? Math.round((c!.rejected / c!.all) * 100) : 0}% of all content</span>} />
+          <Kpi icon={Flag} label="Flagged" onClick={() => { setTab("flagged"); setPage(1); }} value={num(c!.flagged)} color={PAP.gold} sub={<span className="text-xs text-violet-200/65">{d.kpi.low_risk_pct}% of content is low risk</span>} />
         </div>
       )}
  

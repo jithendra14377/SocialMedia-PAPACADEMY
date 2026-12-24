@@ -5,14 +5,15 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { Check, Music, Pause, Play } from "lucide-react";
 import { api } from "@/lib/api";
 
-type Track = { id: string; label: string; own: boolean; ai?: boolean; types?: string[] };
-type Kind = { type: string; found: boolean; types: { key: string; label: string }[] };
+type Track = { id: string; label: string; own: boolean; ai?: boolean; types?: string[]; style?: string };
+type Kind = { type: string; found: boolean; types: { key: string; label: string }[]; styles?: { key: string; label: string }[] };
 
 export function MusicPicker({ value, onChange, contentType, prompt }: { value: string; onChange: (id: string) => void; contentType: string; prompt: string }) {
   const [list, setList] = useState<Track[]>([]);
   const [kind, setKind] = useState<Kind | null>(null);
   const [mine, setMine] = useState<{ type: string; from: string } | null>(null);      // the type the user switched to, until the content type changes
   const [playing, setPlaying] = useState("");
+  const [style, setStyle] = useState("");
   const player = useRef<HTMLAudioElement>(null);
   const on = value !== "none";
   useEffect(() => { api<Track[]>("/music").then(setList).catch(() => {}); }, []);
@@ -29,9 +30,9 @@ export function MusicPicker({ value, onChange, contentType, prompt }: { value: s
   const type = mine && mine.from === from ? mine.type : kind?.type ?? "";
   const shown = useMemo(() => {
     const at = (t: Track) => t.types?.indexOf(type) ?? -1;
-    const own = list.filter((t) => t.own), fit = list.filter((t) => !t.own && !t.ai && (!type || at(t) >= 0));
+    const own = list.filter((t) => t.own), fit = list.filter((t) => !t.own && !t.ai && (!type || at(t) >= 0) && (!style || t.style === style));
     return [...own, ...(type ? fit.sort((a, b) => at(a) - at(b)) : fit)];
-  }, [list, type]);
+  }, [list, type, style]);
   const ai = list.filter((t) => t.ai);
   const picked = list.find((t) => t.id === value);
   const name = kind?.types.find((t) => t.key === type)?.label;
@@ -75,6 +76,12 @@ export function MusicPicker({ value, onChange, contentType, prompt }: { value: s
                 {kind?.types.map((t) => <option key={t.key} value={t.key}>{t.label}</option>)}
               </select>
             </label>
+            <label className="flex items-center gap-2">Style
+              <select value={style} onChange={(e) => setStyle(e.target.value)} className="sf-input h-8 w-auto max-w-full px-2">
+                <option value="">All styles</option>
+                {kind?.styles?.map((t) => <option key={t.key} value={t.key}>{t.label}</option>)}
+              </select>
+            </label>
             <span className="text-xs text-violet-200/70">
               {type ? `${shown.length} tracks for ${name}${kind?.found && type === kind.type ? ", found from your words" : ""}` : "Write your idea or choose a content type to see the tracks that suit it."}
             </span>
@@ -83,6 +90,7 @@ export function MusicPicker({ value, onChange, contentType, prompt }: { value: s
             {row("", "Agent chooses", "(best fit for your post)", false)}
             {picked && !picked.ai && !shown.includes(picked) && row(picked.id, picked.label, picked.own ? "(yours)" : "")}
             {shown.map((t) => row(t.id, t.label, t.own ? "(yours)" : ""))}
+            {shown.length === 0 && <li className="px-2 py-1.5 text-violet-200/70">No track of this style for this content type. Choose All styles or All content types.</li>}
             {ai.map((t) => row(t.id, t.label, "(made for this video)", false))}
           </ul>
         </div>

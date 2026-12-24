@@ -1,6 +1,7 @@
 "use client";
 /* Shared building blocks for the admin screens (User Management .. Support & Tickets) and the user Home.
    Colours follow papacademy.in: navy #071228 / #16294B / #223C6B, teal #1FA9A0 / #3CC2B8, gold #D4A94F. */
+import Link from "next/link";
 import { useCallback, useEffect, useId, useRef, useState, type ReactNode } from "react";
 import { ChevronLeft, ChevronRight, X, type LucideIcon } from "lucide-react";
 import { api } from "@/lib/api";
@@ -145,11 +146,12 @@ export function Spark({ data, color = PAP.teal, className = "h-9 w-24" }: { data
   );
 }
  
-export function Kpi({ icon: Icon, label, value, delta, spark, color = PAP.teal, sub, invert }: {
-  icon: LucideIcon; label: string; value: ReactNode; delta?: number | null; spark?: number[]; color?: string; sub?: ReactNode; invert?: boolean;
+export function Kpi({ icon: Icon, label, value, delta, spark, color = PAP.teal, sub, invert, href, onClick }: {
+  icon: LucideIcon; label: string; value: ReactNode; delta?: number | null; spark?: number[]; color?: string; sub?: ReactNode; invert?: boolean; href?: string; onClick?: () => void;
 }) {
-  return (
-    <div className="sf-panel flex flex-col gap-2 p-4">
+  const look = "sf-panel flex w-full flex-col gap-2 p-4 text-left";
+  const inside = (
+    <>
       <div className="flex items-center gap-3">
         <span className="grid h-10 w-10 shrink-0 place-items-center rounded-xl" style={{ background: `${color}22`, color }}>
           <Icon className="h-5 w-5" />
@@ -161,8 +163,17 @@ export function Kpi({ icon: Icon, label, value, delta, spark, color = PAP.teal, 
         {spark && <Spark data={spark} color={color} />}
       </div>
       {sub ?? (delta !== undefined && <Delta v={delta} invert={invert} />)}
-    </div>
+    </>
   );
+  const press = " transition hover:-translate-y-0.5 hover:border-purple-400/60";
+  if (href) return <Link href={href} className={look + press}>{inside}</Link>;
+  if (onClick) return <button type="button" className={look + press} onClick={() => { onClick(); showList(); }}>{inside}</button>;
+  return <div className={look}>{inside}</div>;
+}
+
+/** After a number card has set a filter: bring the list below into view. */
+export function showList() {
+  setTimeout(() => document.querySelector("main .sf-table, main [data-list]")?.scrollIntoView({ behavior: "smooth", block: "nearest" }), 60);
 }
  
 const TONES: Record<string, string> = {

@@ -7,6 +7,8 @@
 4. The morning       at MORNING_MAIL_HOUR (default 8, India time): ONE email to every user with yesterday's posts, and
                      yesterday's Excel report to every Super Admin.
 
+5. The media         every new picture and video is written into the database (media_store.py).
+
 Everything waits in the database, so nothing is lost when the backend stops. When several copies of the backend run,
 a database lock makes sure that only one of them does this work.
 """
@@ -20,7 +22,9 @@ import psycopg
 
 import business
 import daily
+import media_store
 import run_control
+import social_oauth
 from agent import out_of_time, run_agent, settle
 from publisher import NAMES, notify, post_code, publish_job
 from settings_mail import email_day_summary, get_system, get_workspace, smtp_ready
@@ -124,6 +128,30 @@ def _generation_loop():
                 except Exception as e:
                     print(f"[worker] could not close post {job['id']}: {e}")
                 WAKE_GEN.set()
+                _keep_media()
+
+
+def _keep_media() -> None:
+    try:
+        media_store.keep(POOL)
+    except Exception as e:                 # the next round tries again; the files are still in the storage folder
+        print(f"[storage] not saved in the database yet: {type(e).__name__}: {str(e)[:150]}")
+
+
+def _renew() -> None:
+    try:
+        social_oauth.renew_sign_ins(POOL)
+    except Exception as e:
+        print(f"[sign-in] renewing stopped: {type(e).__name__}: {str(e)[:150]}")
+
+
+def _tidy_media() -> None:
+    try:
+        n = media_store.tidy(POOL)
+        if n:
+            print(f"[storage] {n} old working copies removed, the originals are in the database")
+    except Exception as e:
+        print(f"[storage] tidy: {type(e).__name__}: {str(e)[:150]}")
 
 
 # ---------------- 2. posting ----------------
@@ -307,7 +335,7 @@ def recover() -> None:
 def _leader_loop(url: str):
     """Holds the database lock. When the connection breaks, the work pauses until the lock is held again."""
     conn = None
-    last = {"due": 0.0, "mail": 0.0}
+    last = {"due": 0.0, "mail": 0.0, "keep": 0.0, "tidy": time.time(), "renew": time.time() - 43200 + 120}
     while not STOP.is_set():
         try:
             if conn is None:
@@ -324,6 +352,15 @@ def _leader_loop(url: str):
                 if t - last["due"] >= 30:
                     last["due"] = t
                     queue_due_posts()
+                if t - last["keep"] >= 60:
+                    last["keep"] = t
+                    threading.Thread(target=_keep_media, daemon=True).start()
+                if t - last["tidy"] >= 3600:
+                    last["tidy"] = t
+                    threading.Thread(target=_tidy_media, daemon=True).start()
+                if t - last["renew"] >= 43200:
+                    last["renew"] = t
+                    threading.Thread(target=_renew, daemon=True).start()
                 if t - last["mail"] >= 300:
                     last["mail"] = t
                     threading.Thread(target=_mail_once, daemon=True).start()

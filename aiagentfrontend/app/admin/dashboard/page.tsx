@@ -172,12 +172,12 @@ export default function AdminDashboard() {
 
   const k = d.kpi;
   const total = k.total_users;
-  const cards: { label: string; value: string; delta?: number | null; note?: string; Icon: LucideIcon; cls: string; spark?: number[]; color: string }[] = [
-    { label: "Total Users", value: total.toLocaleString(), delta: k.users_delta, Icon: Users, cls: "sf-kpi sf-kpi-teal from-purple-600/45 to-purple-950/40 border-purple-400/60", spark: d.series.users, color: "#3cc2b8" },
-    { label: "Paid Subscriptions", value: String(k.active_subs), Icon: Crown, cls: "sf-kpi sf-kpi-navy from-blue-600/40 to-blue-950/40 border-blue-400/60", color: "#60a5fa", note: "Users on a paid plan" },
-    { label: "Agent Runs", value: k.runs.toLocaleString(), delta: k.runs_delta, Icon: Layers, cls: "sf-kpi sf-kpi-gold from-fuchsia-600/40 to-fuchsia-950/40 border-fuchsia-400/60", spark: d.series.content, color: "#e8c878" },
-    { label: "Media Generated", value: k.content.toLocaleString(), delta: k.content_delta, Icon: FileText, cls: "sf-kpi sf-kpi-blue from-sky-600/40 to-sky-950/40 border-sky-400/60", spark: d.series.steps, color: "#4a90d9" },
-    { label: "Platform Revenue", value: "₹" + Math.round(k.revenue ?? 0).toLocaleString("en-IN"), delta: k.revenue_prev ? Math.round((((k.revenue ?? 0) - k.revenue_prev) / k.revenue_prev) * 1000) / 10 : null, Icon: Database, cls: "sf-kpi sf-kpi-green from-emerald-600/35 to-emerald-950/40 border-emerald-400/60", color: "#34d399", note: "Payments recorded this month" },
+  const cards: { label: string; href: string; value: string; delta?: number | null; note?: string; Icon: LucideIcon; cls: string; spark?: number[]; color: string }[] = [
+    { label: "Total Users", href: "/admin/users", value: total.toLocaleString(), delta: k.users_delta, Icon: Users, cls: "sf-kpi sf-kpi-teal from-purple-600/45 to-purple-950/40 border-purple-400/60", spark: d.series.users, color: "#3cc2b8" },
+    { label: "Paid Subscriptions", href: "/admin/plans", value: String(k.active_subs), Icon: Crown, cls: "sf-kpi sf-kpi-navy from-blue-600/40 to-blue-950/40 border-blue-400/60", color: "#60a5fa", note: "Users on a paid plan" },
+    { label: "Agent Runs", href: "/admin/usage", value: k.runs.toLocaleString(), delta: k.runs_delta, Icon: Layers, cls: "sf-kpi sf-kpi-gold from-fuchsia-600/40 to-fuchsia-950/40 border-fuchsia-400/60", spark: d.series.content, color: "#e8c878" },
+    { label: "Media Generated", href: "/admin/moderation", value: k.content.toLocaleString(), delta: k.content_delta, Icon: FileText, cls: "sf-kpi sf-kpi-blue from-sky-600/40 to-sky-950/40 border-sky-400/60", spark: d.series.steps, color: "#4a90d9" },
+    { label: "Platform Revenue", href: "/admin/reports", value: "₹" + Math.round(k.revenue ?? 0).toLocaleString("en-IN"), delta: k.revenue_prev ? Math.round((((k.revenue ?? 0) - k.revenue_prev) / k.revenue_prev) * 1000) / 10 : null, Icon: Database, cls: "sf-kpi sf-kpi-green from-emerald-600/35 to-emerald-950/40 border-emerald-400/60", color: "#34d399", note: "Payments recorded this month" },
   ];
   const topMax = Math.max(1, ...TOP.map((t) => d.top[t.key]));
   const healthy = d.health.every((h) => h.ok);
@@ -215,7 +215,7 @@ export default function AdminDashboard() {
 
       <div className="grid grid-cols-2 gap-3 md:grid-cols-3 xl:grid-cols-5">
         {cards.map((c) => (
-          <div key={c.label} className={`rounded-2xl border bg-gradient-to-br p-4 shadow-[0_0_22px_rgba(31,169,160,.18)] ${c.cls}`}>
+          <Link key={c.label} href={c.href} className={`block rounded-2xl transition hover:brightness-110 border bg-gradient-to-br p-4 shadow-[0_0_22px_rgba(31,169,160,.18)] ${c.cls}`}>
             <div className="flex items-center gap-3">
               <c.Icon className="h-9 w-9 shrink-0" />
               <div>
@@ -227,7 +227,7 @@ export default function AdminDashboard() {
               {c.delta !== undefined ? <Delta v={c.delta} /> : <span className="text-xs text-white/60">{c.note}</span>}
               {c.spark && <Spark data={c.spark} color={c.color} />}
             </div>
-          </div>
+          </Link>
         ))}
       </div>
 

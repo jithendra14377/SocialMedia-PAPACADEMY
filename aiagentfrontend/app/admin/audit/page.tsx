@@ -55,12 +55,12 @@ export default function AuditPage() {
         actions={<a href={`/api/admin/audit-logs/export.xlsx?${params}`} className="sf-btn inline-flex h-10 items-center gap-2 px-4 text-sm"><Download className="h-4 w-4" /> Export Excel</a>} />
       <ErrorNote text={error} />
       <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3 2xl:grid-cols-6">
-        <Kpi icon={FileText} label="Total Events" value={num(d.kpi.total)} delta={d.kpi.total_delta} spark={d.trend} />
-        <Kpi icon={Users} label="User Activities" value={num(d.kpi.user)} delta={d.kpi.user_delta} color={PAP.blue} />
-        <Kpi icon={ShieldAlert} label="Security Events" value={num(d.kpi.security)} delta={d.kpi.security_delta} color={PAP.red} invert />
-        <Kpi icon={UserCog} label="Admin Actions" value={num(d.kpi.admin)} delta={d.kpi.admin_delta} color={PAP.gold} />
-        <Kpi icon={Webhook} label="API Requests" value={num(d.kpi.api)} delta={d.kpi.api_delta} color={PAP.mint} />
-        <Kpi icon={KeyRound} label="Logins" value={num(d.kpi.logins)} delta={d.kpi.logins_delta} color={PAP.green} />
+        <Kpi icon={FileText} label="Total Events" onClick={() => { setType(""); setStatus(""); setPage(1); }} value={num(d.kpi.total)} delta={d.kpi.total_delta} spark={d.trend} />
+        <Kpi icon={Users} label="User Activities" onClick={() => { setType("user"); setPage(1); }} value={num(d.kpi.user)} delta={d.kpi.user_delta} color={PAP.blue} />
+        <Kpi icon={ShieldAlert} label="Security Events" onClick={() => { setType("security"); setPage(1); }} value={num(d.kpi.security)} delta={d.kpi.security_delta} color={PAP.red} invert />
+        <Kpi icon={UserCog} label="Admin Actions" onClick={() => { setType("admin"); setPage(1); }} value={num(d.kpi.admin)} delta={d.kpi.admin_delta} color={PAP.gold} />
+        <Kpi icon={Webhook} label="API Requests" href="/admin/usage" value={num(d.kpi.api)} delta={d.kpi.api_delta} color={PAP.mint} />
+        <Kpi icon={KeyRound} label="Logins" onClick={() => { setType(""); setQ("login"); setPage(1); }} value={num(d.kpi.logins)} delta={d.kpi.logins_delta} color={PAP.green} />
       </div>
  
       <div className="grid gap-4 2xl:grid-cols-[1fr_330px]">
