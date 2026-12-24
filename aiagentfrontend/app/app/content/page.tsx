@@ -16,6 +16,9 @@ import { BrandTab, BulkTab, IdeasTab, LANGS, TemplatesTab, TONES, kitLines, type
 import { Credits, useCredits } from "@/components/Credits";
 import { MediaChooser, chosenAssets, type Asset } from "@/components/MediaChooser";
 import { MediaPlan, type Plan } from "@/components/MediaPlan";
+import { PostTypePicker } from "@/components/PostTypePicker";
+import { SendAs, readyType } from "@/components/SendAs";
+import { isPostType, postTypeLabel, type PostType } from "@/lib/postTypes";
 import { useRouter } from "next/navigation";
 import { MediaModelPicker } from "@/components/MediaModelPicker";
 import { VoiceButton } from "@/components/VoiceButton";
@@ -26,14 +29,13 @@ type Job = {
   hashtags: string[]; copy_by_platform: Record<string, string>;
   steps: Step[]; assets: Asset[]; post_code?: string; selected_asset_ids: number[]; needs_selection: boolean;
   gen_state?: string | null; waiting_before?: number;
-  keywords?: string[];
+  keywords?: string[]; post_format?: string | null;
 };
-type JobItem = { id: number; status: string; seo_title: string | null; instruction: string; created_at: string; thumb: number | null; images: number; has_video: boolean; aspect: string; results: { platform: string; status: string }[]; scheduled_platform: string | null };
+type JobItem = { id: number; status: string; seo_title: string | null; instruction: string; created_at: string; thumb: number | null; images: number; has_video: boolean; aspect: string; results: { platform: string; status: string }[]; scheduled_platform: string | null; post_format: string | null };
 type CType = { key: string; label: string; hint: string };
 type ModelOpt = { id: string; label: string };
 
 type TabKey = "create" | "library" | "templates" | "brand" | "ideas" | "bulk";
-type FormatKey = "post" | "image" | "video" | "reel" | "carousel";
 type KindKey = "all" | "posts" | "images" | "videos" | "reels" | "carousels";
 
 const TABS: { key: TabKey; label: string; Icon: typeof Sparkles }[] = [
@@ -44,20 +46,6 @@ const TABS: { key: TabKey; label: string; Icon: typeof Sparkles }[] = [
   { key: "ideas", label: "AI Ideas", Icon: Lightbulb },
   { key: "bulk", label: "Bulk Create", Icon: Layers },
 ];
-const FORMATS: { key: FormatKey; label: string; Icon: typeof Sparkles }[] = [
-  { key: "post", label: "Post", Icon: ImageIcon },
-  { key: "image", label: "Image", Icon: ImageIcon },
-  { key: "video", label: "Video", Icon: Video },
-  { key: "reel", label: "Reel/Short", Icon: Film },
-  { key: "carousel", label: "Carousel", Icon: Layers },
-];
-const FORMAT_HINT: Record<FormatKey, string> = {
-  post: "Format chosen on screen: Post.",
-  image: "Format chosen on screen: Image.",
-  video: "Format chosen on screen: Video.",
-  reel: "Format chosen on screen: Reel/Short (vertical 9:16).",
-  carousel: "Format chosen on screen: Carousel.",
-};
 const PLATFORM_OPTS = ["All Platforms", "Instagram", "Facebook", "YouTube", "LinkedIn", "X", "TikTok"];
 const PLATFORM_BRAND: Record<string, Brand> = { Instagram: "instagram", Facebook: "facebook", YouTube: "youtube", LinkedIn: "linkedin", X: "x", TikTok: "tiktok" };
 const BRANDS: Brand[] = ["instagram", "facebook", "youtube", "linkedin", "x", "tiktok"];
@@ -108,7 +96,8 @@ const opt = "bg-[#0e1f3d] text-white";
 
 export default function ContentStudio() {
   const [tab, setTab] = useState<TabKey>("create");
-  const [format, setFormat] = useState<FormatKey>("post");
+  const [format, setFormat] = useState<PostType | "">("");        // always picked by the user
+  const [sendAs, setSendAs] = useState<PostType | "">("");
   const [ctype, setCtype] = useState("auto");
   const [model, setModel] = useState("auto");
   const [imageModel, setImageModel] = useState("auto");
@@ -138,7 +127,7 @@ export default function ContentStudio() {
   useEffect(() => {
     const q = new URLSearchParams(window.location.search);
     const f = q.get("format");
-    if (f && ["post", "image", "video", "reel", "carousel"].includes(f)) setFormat(f as FormatKey);
+    if (isPostType(f)) setFormat(f);
     const idea = q.get("prompt");
     if (idea) setPrompt(idea.slice(0, MAX_PROMPT));
     const t = q.get("template");
@@ -150,7 +139,7 @@ export default function ContentStudio() {
     api<{ id: number; name: string; content_type: string; post_format: string; prompt_template: string }>(`/templates/${t}`)
         .then((tp) => {
           setTemplate({ id: tp.id, name: tp.name });
-          if (["post", "image", "video", "reel", "carousel"].includes(tp.post_format)) setFormat(tp.post_format as FormatKey);
+          if (isPostType(tp.post_format) && tp.post_format !== "post") setFormat(tp.post_format);
           if (tp.content_type && tp.content_type !== "auto") setCtype(tp.content_type);
           if (tp.prompt_template) setPrompt((p) => (replace ? tp.prompt_template : p || tp.prompt_template));
         })
@@ -234,6 +223,7 @@ export default function ContentStudio() {
         const j = await api<Job>(`/jobs/${jobId}`);
         if (stop) return;
         setJob(j);
+        setSendAs((old) => old || (isPostType(j.post_format) ? j.post_format : ""));
         if (j.status === "draft" && startedRef.current === jobId) {
           startedRef.current = null;
           if (!j.needs_selection) setChoose(true);       // more than one result: the user picks first
@@ -272,7 +262,7 @@ export default function ContentStudio() {
 
   // The screen choices are sent as plain-language hints. The user's own words win.
   function buildInstruction() {
-    const lines = [prompt.trim(), "", FORMAT_HINT[format], `Tone: ${tone}.`];
+    const lines = [prompt.trim(), "", `Post type chosen on screen: ${postTypeLabel(format)}.`, `Tone: ${tone}.`];
     if (platform !== "All Platforms") lines.push(`Main platform: ${platform} (still write every platform's caption).`);
     if (language !== "English") lines.push(`Write all the text in ${language}.`);
     lines.push(...kitLines(kit));
@@ -282,7 +272,7 @@ export default function ContentStudio() {
   }
 
   async function start() {
-    setError(""); setJob(null); setJobId(null); setStarting(true);
+    setError(""); setJob(null); setJobId(null); setSendAs(""); setStarting(true);
     try {
       const fd = new FormData();
       fd.append("instruction", buildInstruction());
@@ -324,12 +314,12 @@ export default function ContentStudio() {
 
   function clearAll() {
     voiceBase.current = null;
-    setTab("create"); setPrompt(""); setFiles([]); setError(""); setJob(null); setJobId(null);
+    setTab("create"); setFormat(""); setPlan(null); setPrompt(""); setFiles([]); setError(""); setJob(null); setJobId(null);
     topRef.current?.scrollIntoView({ behavior: "smooth" });
   }
 
   function openJob(id: number) {
-    setTab("create"); setError(""); setJob(null); setJobId(id); setRtab("preview");
+    setTab("create"); setError(""); setJob(null); setSendAs(""); setJobId(id); setRtab("preview");
     topRef.current?.scrollIntoView({ behavior: "smooth" });
   }
 
@@ -337,7 +327,7 @@ export default function ContentStudio() {
     if (!jobId) return;
     setAsking(true);
     try {
-      await api(`/jobs/${jobId}/submit`, { method: "POST" });
+      await api(`/jobs/${jobId}/submit`, { method: "POST", body: JSON.stringify({ post_format: readyType(chosen, sendAs) }) });
       setAsk(false);
       setJob(await api<Job>(`/jobs/${jobId}`));
       loadJobs(); reloadCredits();
@@ -357,6 +347,7 @@ export default function ContentStudio() {
   const shownVideo = chosen.find((a) => a.kind === "video");
   const shownImages = chosen.filter((a) => a.kind === "image");
   const sideVideo = shownVideo && (moving || !shownImages.length) ? shownVideo : null;
+  const sideReel = !shownImages.length ? shownVideo : undefined;       // the video as it will be sent
   const canPick = !!job && ["draft", "rejected"].includes(job.status);
   const understood = job?.steps.find((x) => x.output?.understood && Object.keys(x.output.understood).length)?.output?.understood;
   const captionFor = job ? (job.copy_by_platform[pplat] ?? job.description ?? "") : "";
@@ -370,8 +361,8 @@ export default function ContentStudio() {
       case "posts": return !!j.seo_title;
       case "images": return j.images > 0 && !j.has_video;
       case "videos": return j.has_video;
-      case "reels": return j.has_video && j.aspect === "9:16";
-      case "carousels": return j.images >= 4 && !j.has_video;
+      case "reels": return j.has_video && ["reel", "short"].includes(j.post_format ?? "");
+      case "carousels": return j.post_format === "carousel";
       default: return true;
     }
   }), [jobs, search, statusF, platF, kind]);
@@ -449,7 +440,11 @@ export default function ContentStudio() {
 
   return (
     <div className="pb-4">
-      <ApprovalPrompt open={ask && !!job && (!job.assets.length || chosen.length > 0)} busy={asking} onOk={sendForApproval} onCancel={() => setAsk(false)} />
+      <ApprovalPrompt open={ask && !!job && (!job.assets.length || chosen.length > 0)} busy={asking} ready={!!readyType(chosen, sendAs)}
+        onOk={sendForApproval} onCancel={() => setAsk(false)}>
+        {job && <SendAs jobId={job.id} chosen={chosen} value={sendAs} onChange={setSendAs} onReel={async () => setJob(await api<Job>(`/jobs/${job.id}`))} />}
+        {sideReel && <video controls playsInline src={`/api/assets/${sideReel.id}/file`} className="mx-auto mt-3 max-h-64 rounded-xl bg-black" />}
+      </ApprovalPrompt>
       <ContentChoicePrompt open={choose}
         onNormal={() => { setChoose(false); setRtab("preview"); setAsk(true); }}
         onViral={() => { setChoose(false); if (jobId) router.push(`/app/viral?job=${jobId}`); }}
@@ -489,7 +484,7 @@ export default function ContentStudio() {
 
       {tab === "templates" && <TemplatesTab onUse={(id) => { loadTemplate(id, true); setTab("create"); }} />}
       {tab === "brand" && <BrandTab kit={kit} onSaved={(k) => { setKit(k); setTone(k.tone); setLanguage(k.language); }} />}
-      {tab === "ideas" && <IdeasTab onUse={(i) => { setPrompt(i.prompt); setFormat(i.format as FormatKey); setTab("create"); }} />}
+      {tab === "ideas" && <IdeasTab onUse={(i) => { setPrompt(i.prompt); setFormat(isPostType(i.format) ? i.format : ""); setTab("create"); }} />}
       {tab === "bulk" && <BulkTab kit={kit} onMade={() => { loadJobs(); reloadCredits(); reloadMine(); setKind("all"); }} />}
       {tab === "bulk" && libraryUI}
 
@@ -502,16 +497,9 @@ export default function ContentStudio() {
                 <Sparkles className="h-5 w-5 text-purple-300" /> AI Content Creator
               </h2>
 
-              <div className="mb-3 flex flex-wrap gap-1 rounded-xl border border-violet-400/25 bg-white/5 p-1">
-                {FORMATS.map(({ key, label, Icon }) => (
-                  <button key={key} type="button" onClick={() => setFormat(key)}
-                    className={`flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs ${format === key ? "sf-nav-active text-white" : "text-violet-200/80 hover:bg-white/5"}`}>
-                    <Icon className="h-3.5 w-3.5" /> {label}
-                  </button>
-                ))}
-              </div>
+              <div className="mb-3"><PostTypePicker value={format} onChange={setFormat} /></div>
               <p className="mb-3 text-xs text-violet-200/80">
-                Write one simple sentence in your own language. Example: “five images of our new villas” or “one 10 second video”. The box below shows what the agent will make.
+                Write one simple sentence in your own language. Example: “five images of our new villas” or “a 10 second video”. For a video you can also write your own script, one line for each scene. The box below shows what the agent will make.
               </p>
 
               <label className="mb-1 block text-xs text-violet-200/80">Content type</label>
@@ -610,9 +598,9 @@ export default function ContentStudio() {
               {error && <p role="alert" className="mt-3 rounded-lg bg-red-500/15 px-3 py-2 text-sm text-red-300">{error}</p>}
 
               <div className="mt-3 grid grid-cols-[1fr_auto] gap-2">
-                <button type="button" onClick={start} disabled={working || prompt.trim().length < 5}
+                <button type="button" onClick={start} disabled={working || !format || prompt.trim().length < 5}
                   className="sf-btn flex h-11 items-center justify-center gap-2 text-sm">
-                  <Sparkles className="h-4 w-4" /> {working ? "Agent is working…" : "Generate Content"}
+                  <Sparkles className="h-4 w-4" /> {working ? "Agent is working…" : !format ? "Choose the type first" : "Generate Content"}
                 </button>
                 <button type="button" onClick={clearAll}
                   className="flex h-11 items-center gap-2 rounded-xl border border-violet-400/40 bg-white/5 px-5 text-sm hover:bg-white/10">
@@ -636,7 +624,7 @@ export default function ContentStudio() {
                         <Flame className="h-3.5 w-3.5 text-orange-300" /> Viral ideas
                       </button>
                     )}
-                    <button type="button" onClick={start} disabled={working || prompt.trim().length < 5} title="Runs the idea on the left again"
+                    <button type="button" onClick={start} disabled={working || !format || prompt.trim().length < 5} title="Runs the idea on the left again"
                       className="flex items-center gap-1.5 rounded-lg border border-violet-400/40 bg-white/5 px-3 py-1.5 hover:bg-white/10 disabled:opacity-50">
                       <RefreshCw className="h-3.5 w-3.5" /> Regenerate
                     </button>

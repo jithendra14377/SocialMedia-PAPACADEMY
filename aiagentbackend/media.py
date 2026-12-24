@@ -15,7 +15,7 @@ from pathlib import Path
 from urllib.parse import urlparse
 
 import httpx
-from PIL import Image, ImageDraw, ImageFont, ImageStat
+from PIL import Image, ImageDraw, ImageFilter, ImageFont, ImageOps, ImageStat
 
 import soundbank
 
@@ -113,7 +113,35 @@ FORMAT_DEFAULTS = {          # (images, video, shape) when the words do not say.
     "carousel": (3, False, "1:1"),
     "video": (0, True, "1:1"),
     "reel": (0, True, "9:16"),
+    "short": (0, True, "9:16"),
 }
+# What the user picks on the Content page before anything is made. It decides what the post is; the words decide the numbers.
+FORMATS = {"image": "Single image", "carousel": "Carousel", "reel": "Reel", "short": "YouTube Short", "video": "Video", "post": "Images and video"}
+
+
+def fit_format(plan: dict, fmt: str) -> dict:
+    """Makes the plan match the chosen post type."""
+    asked, had_video = plan["images"], plan["video"]
+    on = plan["sound_wanted"]
+    if fmt in ("reel", "short", "video", "post") and not plan["video"]:
+        plan.update(video=True, seconds=plan["seconds"] or default_seconds(), sound=on, music=on, effects=on, voice=on, captions=True)
+    if fmt == "post":
+        plan["images"] = max(1, asked)
+    elif fmt in ("image", "carousel"):
+        plan["video"], plan["seconds"] = False, 0
+        plan["sound"] = plan["music"] = plan["effects"] = plan["voice"] = plan["captions"] = False
+        if fmt == "carousel" and asked < 2:
+            plan["images"] = 3
+        plan["images"] = max(1, plan["images"])
+        if had_video:
+            plan["notes"].append(f"You picked {FORMATS[fmt]}, so no video is made. Pick Reel, YouTube Short or Video for a video.")
+    elif fmt in ("reel", "short", "video"):
+        if asked and plan["asked_images"]:
+            plan["notes"].append(f"You picked {FORMATS[fmt]}, so only the video is made. Pick Images and video if you want both.")
+        plan["images"] = 0
+        if fmt != "video":
+            plan["aspect"] = "9:16"
+    return plan
 
 
 def _plain(text: str) -> str:
@@ -127,7 +155,7 @@ def _plain(text: str) -> str:
 
 
 def parse_media_request(text: str, fmt: str = "") -> dict:
-    """Reads what the user asked for, see the rule above. The user's own words always win over the chosen format."""
+    """Reads what the user asked for, see the rule above. fit_format() then applies the chosen post type."""
     t = _plain(text)
     d_images, d_video, d_aspect = FORMAT_DEFAULTS.get(fmt, FORMAT_DEFAULTS["post"])
     notes = []
@@ -230,19 +258,29 @@ def parse_media_request(text: str, fmt: str = "") -> dict:
     effects = not re.search(r"\b(?:no|without|skip)\s+(?:any\s+)?(?:sound\s*effects?|sfx)\b"
                             r"|\bonly\s+(?:the\s+)?(?:background\s+)?music\b", t)
     asked_music = bool(re.search(r"\b(?:music|bgm|song)\b", t)) and music
-    sound = bool(video and sound and (music or effects))
+    # voice-over, words on screen, and "one shot" instead of several edited scenes
+    voice = not re.search(r"\b(?:no|without|skip)\s+(?:any\s+)?(?:voice|voice[\s-]*over|narrat\w+|speech|talking)\b|\bonly\s+(?:the\s+)?(?:background\s+)?music\b", t)
+    captions = not re.search(r"\b(?:no|without|skip)\s+(?:any\s+)?(?:captions?|subtitles?|text|words|titles?)\b", t)
+    one_take = bool(re.search(r"\b(?:one|single)\s+(?:continuous\s+)?(?:take|shot)\b|\bcontinuous\s+shot\b", t))
+    wanted = sound
+    sound = bool(video and sound and (music or effects or voice))
     return {"images": images, "video": video, "seconds": seconds if video else 0, "aspect": aspect,
             "sound": sound, "music": sound and music, "effects": sound and effects, "asked_music": asked_music,
+            "voice": sound and voice, "captions": bool(video and captions), "style": "single" if one_take else "scenes", "sound_wanted": wanted,
             "asked_images": said_images, "asked_video": said_video, "asked_seconds": asked_seconds, "notes": notes}
 
 
 def plan_media(text: str, fmt: str = "", options: dict | None = None) -> dict:
     """The final plan. `options` = what the user saw and confirmed on the Content page: it is followed exactly."""
-    plan = parse_media_request(text, fmt)
+    plan = fit_format(parse_media_request(text, fmt), fmt)
     if not options:
         return plan
     images = max(0, min(MAX_IMAGES, int(options.get("images") or 0)))
     video = bool(options.get("video"))
+    if fmt in ("image", "carousel"):             # the chosen post type decides the kind, the numbers come from the screen
+        images, video = max(2 if fmt == "carousel" else 1, images), False
+    elif fmt in ("reel", "short", "video"):
+        images, video = 0, True
     if not images and not video:
         images = 1
     plan.update(images=images, video=video, asked_images=True, notes=[])
@@ -251,17 +289,22 @@ def plan_media(text: str, fmt: str = "", options: dict | None = None) -> dict:
         plan["aspect"] = options["aspect"]
     want = video and bool(options.get("sound", plan["sound"] or not plan["video"]))
     if want and not plan["sound"]:
-        plan["music"], plan["effects"] = True, True
+        plan["music"], plan["effects"], plan["voice"] = True, True, True
     plan["sound"] = want
     if not want:
-        plan["music"] = plan["effects"] = False
+        plan["music"] = plan["effects"] = plan["voice"] = False
+    for k in ("voice", "captions"):
+        if k in options:
+            plan[k] = video and bool(options[k]) and (k != "voice" or want)
+    if options.get("style") in ("scenes", "single"):
+        plan["style"] = options["style"]
     track = str(options.get("track") or "")
     if want and track == "none":
         plan["music"] = False
-        plan["sound"] = plan["effects"]
+        plan["sound"] = plan["effects"] or plan["voice"]
     elif want and track:                         # the user picked this track in the Music list
         plan["music"], plan["track"] = True, track
-    return plan
+    return fit_format(plan, fmt)
 
 
 IMAGE_SIZE = {"1:1": (1080, 1080), "4:5": (1080, 1350), "9:16": (1080, 1350), "16:9": (1600, 900)}
@@ -295,6 +338,10 @@ VIDEO_MODELS = [
      "paid": True, "label": "Agnes Video 2.5 (1080p)", "note": "Agnes AI · paid, full HD"},
     {"id": "agnes:video-3.0-preview", "provider": "agnes", "model": "agnes-video-3.0-preview", "clip": 10, "min": 4, "audio": True,
      "size": "1080P", "paid": True, "text_only": True, "label": "Agnes Video 3.0 Preview (1080p)", "note": "Agnes AI · paid, best quality"},
+    {"id": "google:omni-1.2-flash", "provider": "google", "model": "gemini-omni-1.2-flash", "clip": 15, "min": 3, "audio": True, "paid": True,
+     "multi": True, "label": "Gemini Omni 1.2 Flash", "note": "Google · paid, follows a script closely, cuts between scenes itself"},
+    {"id": "fal:seedance-2.5", "provider": "fal", "model": "seedance-2.5", "clip": 30, "min": 4, "audio": True, "paid": True,
+     "multi": True, "label": "Seedance 2.5", "note": "fal.ai · paid, top quality, up to 30 s with several scenes, most expensive"},
     {"id": "slideshow", "provider": "slideshow", "model": "ffmpeg", "clip": 999,
      "label": "Picture video", "note": "Free · NOT a real video: Cloudflare pictures with a slow zoom"},
 ]
@@ -309,22 +356,25 @@ def provider_ready(provider):
         return bool(env("AGNES_API_KEY"))
     if provider == "slideshow":
         return bool(ffmpeg_path())
+    if provider in ("google", "fal"):
+        return paid_on(provider)
     return False
 
 
-def paid_on():
-    """AGNES_PAID=1 in .env: the owner has a paid Agnes AI plan, so the paid video models may be used."""
-    return env("AGNES_PAID") == "1"
+def paid_on(provider="agnes"):
+    """The owner switched a paid service on in .env: AGNES_PAID=1, GEMINI_PAID=1, or a fal.ai key."""
+    import studio_tools
+    return {"agnes": env("AGNES_PAID") == "1", "google": studio_tools.google_paid(), "fal": studio_tools.fal_ready()}.get(provider, False)
 
 
 def _ready(m):
-    return provider_ready(m["provider"]) and (paid_on() or not m.get("paid"))
+    return provider_ready(m["provider"]) and (not m.get("paid") or paid_on(m["provider"]))
 
 
 def media_model_options():
     """For the Image / Video tabs. Never returns keys."""
     def rows(models):
-        models = [m for m in models if paid_on() or not m.get("paid")]      # paid models stay hidden until the owner switches them on
+        models = [m for m in models if not m.get("paid") or paid_on(m["provider"])]      # paid models stay hidden until the owner switches them on
         return [{"id": m["id"], "label": m["label"], "provider": m["provider"], "note": m["note"],
                  "ready": _ready(m)} for m in models]
     return {"image": rows(IMAGE_MODELS), "video": rows(VIDEO_MODELS),
@@ -333,12 +383,13 @@ def media_model_options():
 
 
 # Auto: Agnes AI makes the pictures and the real videos (free, pictures at 2K), Cloudflare is the
-# backup for pictures; its 4B model comes first because 9B uses up the free day after about 7 pictures. With AGNES_PAID=1 the paid 1080p videos come first. The Super Admin can change the order on
+# backup for pictures; its 4B model comes first because 9B uses up the free day after about 7 pictures. With AGNES_PAID=1 or GEMINI_PAID=1
+# the paid videos come first. Seedance is expensive, so it is used only when a user or the Super Admin picks it. The Super Admin can change the order on
 # Super Admin > Limits and Credits (system settings "media").
 # The picture video is used only when the user picks it, or as a backup with VIDEO_SLIDESHOW_FALLBACK=1 in .env.
 AUTO_IMAGE = ["agnes:image-2.5-flash", "cloudflare:flux-2-klein-4b", "cloudflare:flux-1-schnell", "cloudflare:flux-2-klein-9b",
               "cloudflare:phoenix-1.0"]
-AUTO_VIDEO = ["agnes:video-3.0-preview", "agnes:video-2.5", "agnes:video-2.5-flash"]
+AUTO_VIDEO = ["google:omni-1.2-flash", "agnes:video-3.0-preview", "agnes:video-2.5", "agnes:video-2.5-flash"]
 ORDER: dict = {"image": None, "video": None}   # limits.install() puts a function here that reads the Super Admin's order
 
 
@@ -380,7 +431,7 @@ class KeyProblem(MediaError):
     """The key is wrong or today's free amount is used up: the other models of the same service would fail too."""
 
 
-SERVICE = {"cloudflare": "Cloudflare", "agnes": "Agnes AI", "freesound": "Freesound"}
+SERVICE = {"cloudflare": "Cloudflare", "agnes": "Agnes AI", "freesound": "Freesound", "google": "Google", "fal": "fal.ai"}
 
 
 def _http_error(name, r):
@@ -475,13 +526,15 @@ def image_agnes(m, prompt, w, h, refs=()):
         return _image_from_json(_agnes_picture(m, prompt, ratio, "1K", refs))
 
 
-def _first_frame(prompt, ratio):
+def first_frame(prompt, ratio, refs=(), same=False):
     """A sharp still of the scene. The video starts from it, so the subject looks the way the words say.
+    refs: the user's own product photos, or (same=True) the first scene, so every scene shows the same person, product and place.
     Returns the picture's web address, or "" when it could not be made (then the video is made from the words only)."""
     if env("VIDEO_FIRST_FRAME", "1") != "1":
         return ""
     try:
-        d = _agnes_picture(IMAGE_BY_ID["agnes:image-2.5-flash"], "Opening frame of a video, sharp and photographic: " + prompt, ratio, "2K")
+        d = _agnes_picture(IMAGE_BY_ID["agnes:image-2.5-flash"], ("Keep the same people, product, clothes, place and colours as in the reference picture, but show a new camera shot: "
+                                                                      if same else "Opening frame of a video, sharp and photographic: ") + prompt, ratio, "2K", refs)
         url = ((d.get("data") or [{}])[0] or {}).get("url") or ""
         return url if url.startswith("https://") else ""
     except Exception as e:
@@ -489,11 +542,12 @@ def _first_frame(prompt, ratio):
         return ""
 
 
-def video_agnes(m, prompt, seconds, aspect):
+def video_agnes(m, prompt, seconds, aspect, first=None):
+    """first: the still this clip starts from. None = make one here, "" = the words only."""
     n = max(m["min"], min(m["clip"], int(math.ceil(seconds))))
     ratio = "3:4" if aspect == "4:5" else aspect
     with AGNES_VIDEO:
-        frame = "" if m.get("text_only") else _first_frame(prompt, ratio)
+        frame = "" if m.get("text_only") else (first_frame(prompt, ratio) if first is None else first)
         try:
             return _agnes_clip(m, prompt, n, ratio, frame)
         except KeyProblem:
@@ -552,7 +606,19 @@ def image_cloudflare(m, prompt, w, h):
 
 
 IMAGE_FUNCS = {"cloudflare": image_cloudflare, "agnes": image_agnes}
-VIDEO_FUNCS = {"agnes": video_agnes}
+
+
+def video_google(m, prompt, seconds, aspect, first=None):
+    import studio_tools
+    return studio_tools.video_omni(m, prompt, seconds, aspect)
+
+
+def video_fal(m, prompt, seconds, aspect, first=None):
+    import studio_tools
+    return studio_tools.video_seedance(m, prompt, seconds, aspect)
+
+
+VIDEO_FUNCS = {"agnes": video_agnes, "google": video_google, "fal": video_fal}
 
 
 def cover(img, size):
@@ -614,8 +680,8 @@ def ffmpeg_path():
     return env("FFMPEG_PATH") or shutil.which("ffmpeg")
 
 
-def _run(cmd, timeout=600):
-    p = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
+def _run(cmd, timeout=600, cwd=None):
+    p = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=timeout, cwd=cwd)
     if p.returncode != 0:
         raise MediaError("ffmpeg failed: " + p.stderr[-300:])
     return p
@@ -720,8 +786,10 @@ def slideshow_clips(image_paths, captions, seconds, aspect, folder):
     return clips
 
 
-def make_video(shots, seconds, aspect, choice, folder, image_paths=(), captions=(), log=print, keep_sound=False):
+def make_video(shots, seconds, aspect, choice, folder, image_paths=(), captions=(), log=print, keep_sound=False,
+               scenes=None, lens=None, refs=(), subtitles=True, extra=""):
     """Makes ONE video of exactly `seconds` seconds from the shot descriptions.
+    With two or more `scenes` (and their lengths `lens`) it is filmed scene by scene and edited, see director.py.
     Clips are made until they cover the length, then joined and cut. Returns (path, model_id, clips_used)."""
     if not ffmpeg_path():
         raise MediaError("ffmpeg is not installed, so clips can't be joined. Install it and set FFMPEG_PATH in .env")
@@ -752,8 +820,14 @@ def make_video(shots, seconds, aspect, choice, folder, image_paths=(), captions=
                         frames.append(f)
                         caps.append("")
                 clips = slideshow_clips(frames, caps, seconds, aspect, tmp)
+            elif scenes and len(scenes) > 1:
+                import director
+                got = director.make_clips(m, VIDEO_FUNCS[m["provider"]], scenes, lens, aspect, tmp, refs, extra, log)
+                length = director.edit(got, scenes, lens, seconds, aspect, out, subtitles)
+                return out, m["id"], len(got), round(length, 1)
             else:
                 clips, have, i = [], 0.0, 0
+                one = refs and m["provider"] == "agnes" and not m.get("text_only")
                 max_clips = min(12, int(math.ceil(seconds / max(2, m["clip"] - 1))) + 2)
                 while have < seconds - 0.3 and len(clips) < max_clips:
                     left = seconds - have
@@ -761,7 +835,8 @@ def make_video(shots, seconds, aspect, choice, folder, image_paths=(), captions=
                     if i >= len(shots):
                         prompt += ", continuing the same scene from a different camera angle"
                     log(f"[media] {m['id']} clip {i + 1}: {prompt[:80]}")
-                    raw = VIDEO_FUNCS[m["provider"]](m, prompt, left, aspect)
+                    raw = VIDEO_FUNCS[m["provider"]](m, prompt, left, aspect,
+                                                      first_frame(prompt, "3:4" if aspect == "4:5" else aspect, refs) if one else None)
                     if not raw or len(raw) < 5000:
                         raise MediaError("the clip came back empty")
                     path = tmp / f"clip_{i + 1}.mp4"
@@ -771,6 +846,12 @@ def make_video(shots, seconds, aspect, choice, folder, image_paths=(), captions=
                     i += 1
                 if have < seconds * 0.6:
                     log(f"[media] clips only cover {have:.1f}s of {seconds}s; the last frame is held for the rest")
+            if scenes and subtitles and scenes[0].get("text") and m["provider"] != "slideshow":     # one scene: the same edit, for its words on screen
+                import director
+                raw_out = tmp / "one.mp4"
+                join_clips(clips, seconds, aspect, raw_out, keep_sound=keep_sound and bool(m.get("audio")))
+                length = director.edit([(raw_out, seconds, [0])], scenes[:1], [seconds], seconds, aspect, out, True)
+                return out, m["id"], len(clips), round(length, 1)
             length = join_clips(clips, seconds, aspect, out, keep_sound=keep_sound and bool(m.get("audio")))
             return out, m["id"], len(clips), round(length, 1)
         except Exception as e:
@@ -781,6 +862,30 @@ def make_video(shots, seconds, aspect, choice, folder, image_paths=(), captions=
         finally:
             shutil.rmtree(tmp, ignore_errors=True)
     raise MediaError(" ".join(dict.fromkeys(errors)))
+
+
+def pictures_video(paths, folder, content_type="", topic=""):
+    """A vertical video from the user's own pictures: slow movement, cross-fades and music. Returns (path, seconds)."""
+    import director
+    seconds = max(6, min(20, 3 * len(paths)))
+    tmp = Path(tempfile.mkdtemp(prefix="clips_", dir=folder))
+    try:
+        each, frames = seconds / len(paths), []
+        W, H = VIDEO_SIZE["9:16"]
+        for i, p in enumerate(paths):        # the whole picture stays visible, on a blurred copy of itself
+            img = Image.open(p).convert("RGB")
+            back = cover(img, (W // 8, H // 8)).filter(ImageFilter.GaussianBlur(6)).resize((W, H), Image.BICUBIC)
+            front = ImageOps.contain(img, (W, H), Image.LANCZOS)
+            back.paste(front, ((W - front.width) // 2, (H - front.height) // 2))
+            frames.append(tmp / f"picture_{i + 1}.png")
+            back.save(frames[-1])
+        clips = slideshow_clips(frames, [], (each + director.CROSS) * len(paths), "9:16", tmp)
+        out = folder / f"reel_{int(time.time())}.mp4"
+        director.edit([(c, each, [i]) for i, c in enumerate(clips)], [{"text": ""}] * len(clips), [each] * len(clips), seconds, "9:16", out, False)
+        add_audio(out, "upbeat modern", "", seconds, content_type=content_type, topic=topic)
+        return out, seconds
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
 
 
 def clip_length(choice="auto"):
@@ -828,8 +933,14 @@ def _freesound(words, dmin, dmax):
     raise MediaError(f"freesound found nothing for '{tries[0]}'")
 
 
-def _get_music(words, track="", content_type="", topic=""):
-    """(file, name) of the track the user picked, else the one that fits the mood and the topic."""
+def _get_music(words, track="", content_type="", topic="", seconds=30, folder=None):
+    """(file, name) of the track the user picked (or a new AI track), else the one that fits the mood and the topic."""
+    if track.startswith("ai:"):
+        import studio_tools
+        try:
+            return studio_tools.make_music(track, words, topic, seconds, folder)
+        except Exception as e:           # a video is never left without music because of one tool
+            print(f"[media] {track} made no music, a built-in track is used: {str(e)[:200]}")
     t = soundbank.tracks().get(track) or soundbank.pick_music(words, content_type, topic)
     if not t:
         raise MediaError("no music files found in audio/music")
@@ -849,13 +960,14 @@ def _get_effect(words, seconds, folder):
     return f, credit
 
 
-def _mix(video, music_file, effect_file, seconds, keep_own=False):
+def _mix(video, music_file, effect_file, seconds, keep_own=False, voice_file=None):
     """Mixes music (looped, faded) and/or one effect under the video. keep_own: the video's natural sound stays in the mix.
+    voice_file: the narration. It is always on top: the music goes down by itself while somebody speaks.
     The picture is not re-encoded."""
     cmd, parts, labels, n = [ffmpeg_path(), "-y", "-hide_banner", "-i", str(video)], [], [], 1
     fmt = "aformat=sample_fmts=fltp:sample_rates=44100:channel_layouts=stereo"
     if keep_own:
-        parts.append(f"[0:a]{fmt},volume={_vol('VIDEO_VOLUME', 0.8)},apad[o]")
+        parts.append(f"[0:a]{fmt},volume={_vol('VIDEO_VOLUME', 0.8) * (0.4 if voice_file else 1):.3f},apad[o]")
         labels.append("[o]")
     if music_file:
         cmd += ["-stream_loop", "-1", "-i", str(music_file)]
@@ -869,6 +981,17 @@ def _mix(video, music_file, effect_file, seconds, keep_own=False):
         delay = int(float(env("SFX_DELAY_SECONDS", "0.4") or 0.4) * 1000)
         parts.append(f"[{n}:a]{fmt},volume={_vol('SFX_VOLUME', 0.8)},adelay={delay}|{delay},apad[s]")
         labels.append("[s]")
+        n += 1
+    if voice_file:
+        cmd += ["-i", str(voice_file)]
+        room, spoken = max(1.0, seconds - 0.6), clip_seconds(voice_file)
+        fast = min(1.35, max(1.0, spoken / room))              # a text that is a little too long is spoken a little faster
+        parts.append(f"[{n}:a]atempo={fast:.3f},loudnorm=I=-16:TP=-1.5,{fmt},atrim=0:{room:.2f},afade=t=out:st={max(0, room - 0.25):.2f}:d=0.25,"
+                     f"adelay=250|250,apad" + (",asplit=2[t][key]" if music_file else "[t]"))
+        labels.append("[t]")
+        if music_file:
+            parts.append("[m][key]sidechaincompress=threshold=0.03:ratio=6:attack=30:release=450[md]")
+            labels[labels.index("[m]")] = "[md]"
     if len(labels) > 1:
         parts.append(f"{''.join(labels)}amix=inputs={len(labels)}:duration=longest:dropout_transition=0:normalize=0,alimiter=limit=0.95[a]")
     else:
@@ -879,14 +1002,14 @@ def _mix(video, music_file, effect_file, seconds, keep_own=False):
     out.replace(video)
 
 
-def add_audio(video, music, effects, seconds, track="", content_type="", topic="", keep_own=False):
+def add_audio(video, music, effects, seconds, track="", content_type="", topic="", keep_own=False, voice_file=None):
     """Background music and/or a sound effect under the video. music / effects = a few English words, or "" for none.
     Returns a note for the progress list. A part that fails is skipped; raises only if nothing could be added."""
     music_file = effect_file = None
     credits, errors = [], []
     try:
         if music or track:
-            music_file, name = _get_music(music, track, content_type, topic)
+            music_file, name = _get_music(music, track, content_type, topic, seconds, video.parent)
             credits.append(f"music: {name}")
     except Exception as e:
         errors.append(str(e)[:200])
@@ -897,9 +1020,12 @@ def add_audio(video, music, effects, seconds, track="", content_type="", topic="
     except Exception as e:
         errors.append(str(e)[:200])
     try:
-        if not (music_file or effect_file):
+        if voice_file:
+            credits.insert(0, "voice-over")
+        if not (music_file or effect_file or voice_file):
             raise MediaError(" | ".join(errors) or "no music or effect asked for")
-        _mix(video, music_file, effect_file, seconds, keep_own)
+        _mix(video, music_file, effect_file, seconds, keep_own, voice_file)
         return " · ".join(credits) + (f" (skipped: {'; '.join(errors)})" if errors else "")
     finally:
-        (video.parent / "_effect.audio").unlink(missing_ok=True)      # only a downloaded effect; the library files stay
+        (video.parent / "_effect.audio").unlink(missing_ok=True)      # only files made for this video; the library stays
+        (video.parent / "_music.audio").unlink(missing_ok=True)

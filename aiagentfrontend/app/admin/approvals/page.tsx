@@ -11,7 +11,7 @@ import { timeAgo } from "@/lib/format";
 type Row = {
   id: number; post_code: string; title: string; status: string; owner_id: number; owner: string; owner_email: string;
   rejection_reason: string | null; admin_note: string | null; submitted_at: string; thumb: number | null; has_video: boolean;
-  business: string | null; business_label: string; admin_name: string | null; scheduled_at: string | null; scheduled_platform: string | null;
+  post_type: string; business: string | null; business_label: string; admin_name: string | null; scheduled_at: string | null; scheduled_platform: string | null;
 };
 type Choices = { businesses: { id: number; name: string; type: string }[]; types: { key: string; label: string }[]; platforms: { key: string; label: string }[]; admins: { id: number; name: string }[] };
 type Res = { items: Row[]; counts: { pending: number; approved: number; revoked: number } };
@@ -160,7 +160,7 @@ export default function ApprovalWorkflows() {
                   <span className="block text-[11px] font-semibold text-cyan-300">{r.post_code}</span>
                   <span className="line-clamp-2 block text-sm font-semibold leading-tight">{r.title}</span>
                   <span className="mt-0.5 flex items-center gap-2 text-[11px] text-violet-200/60">
-                    <span>{r.owner}{r.business ? ` · ${r.business}` : ""}</span><span>{timeAgo(r.submitted_at)}</span>{r.has_video && <Film className="h-3 w-3" />}
+                    <span>{r.owner}{r.business ? ` · ${r.business}` : ""}</span><span>{timeAgo(r.submitted_at)}</span>{r.post_type && <span className="rounded-full bg-cyan-400/15 px-1.5 text-cyan-300">{r.post_type}</span>}{r.has_video && <Film className="h-3 w-3" />}
                   </span>
                 </span>
                 <span className={`shrink-0 rounded-full px-2 py-0.5 text-[10px] ${cls}`}>{l}</span>
@@ -178,6 +178,7 @@ export default function ApprovalWorkflows() {
                 <div className="text-sm font-semibold text-cyan-300">Posting ID: {row.post_code}</div>
                 <h2 className="text-xl font-bold">{shown.seo_title ?? row.title}</h2>
                 <p className="text-xs text-violet-200/70">From {row.owner} ({row.owner_email}) · sent {timeAgo(row.submitted_at)}</p>
+                {row.post_type && <p className="mt-1 text-sm">Goes out as: <b>{row.post_type}</b></p>}
                 {row.business && <p className="mt-1 text-sm">Business: <b>{row.business}</b>{row.business_label ? `, ${row.business_label}` : ""}{row.admin_name ? ` · Admin: ${row.admin_name}` : ""}</p>}
                 {row.scheduled_at && <p className="mt-1 text-sm text-cyan-300">Planned for {new Date(row.scheduled_at).toLocaleString("en-GB", { dateStyle: "medium", timeStyle: "short" })}{row.scheduled_platform && row.scheduled_platform !== "all" ? ` on ${NAMES[row.scheduled_platform] ?? row.scheduled_platform}` : ""}</p>}
               </div>

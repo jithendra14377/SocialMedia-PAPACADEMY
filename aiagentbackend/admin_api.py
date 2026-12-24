@@ -360,7 +360,7 @@ def build_router(pool, require_super, audit, notify, notify_admins, check_passwo
                 f"""SELECT u.userid AS id, u.userfullname AS name, u.useremail AS email, u.userphonenumber AS phone,
                        u.plan, 'user' AS team_role, u.status, u.created_at, u.last_active_at,
                        u.adminid, a.adminfullname AS admin_name, u.business_id, bz.name AS business_name,
-                       bz.business_type, u.business_strikes + u.content_strikes AS strikes,
+                       bz.business_type, bz.type_name, u.business_strikes + u.content_strikes AS strikes,
                        (u.restrict_integrate OR u.restrict_generate OR u.restrict_publish) AS restricted,
                        (SELECT COUNT(*) FROM content_jobs j WHERE j.owner_id=u.userid AND j.created_at >= %(ms)s) AS used,
                        COALESCE((SELECT (pl.limits->>'ai_content')::int FROM plans pl WHERE pl.name=u.plan), 50) AS lim,
@@ -371,7 +371,7 @@ def build_router(pool, require_super, audit, notify, notify_admins, check_passwo
         for x in rows:
             x["code"] = user_code(x["id"])
             x["usage_pct"] = limits.pct(x["used"], x["lim"])
-            x["business_label"] = business.label(x["business_type"]) if x["business_type"] else None
+            x["business_label"] = business.label(x["business_type"], x["type_name"]) if x["business_type"] else None
         return {"items": rows, "total": total, "page": page, "per_page": per_page}
 
     @r.get("/users/{uid}")
@@ -381,7 +381,7 @@ def build_router(pool, require_super, audit, notify, notify_admins, check_passwo
             u = conn.execute(
                 "SELECT u.userid AS id, u.userfullname AS name, u.useremail AS email, u.userphonenumber AS phone, u.plan, "
                 "'user' AS team_role, u.status, u.created_at, u.last_active_at, u.adminid, a.adminfullname AS admin_name, "
-                "u.business_id, bz.name AS business_name, bz.business_type, u.business_strikes + u.content_strikes AS strikes, "
+                "u.business_id, bz.name AS business_name, bz.business_type, bz.type_name, u.business_strikes + u.content_strikes AS strikes, "
                 "u.restrict_integrate, u.restrict_generate, u.restrict_publish "
                 "FROM users u LEFT JOIN admins a ON a.adminid = u.adminid "
                 "LEFT JOIN admin_businesses bz ON bz.id = u.business_id WHERE u.userid=%s", (uid,)).fetchone()
@@ -896,7 +896,7 @@ def build_router(pool, require_super, audit, notify, notify_admins, check_passwo
                       (SELECT COUNT(*) FROM assets a WHERE a.job_id=j.id AND a.kind='image') AS images,
                       COALESCE((SELECT array_agg(DISTINCT p.platform) FROM platform_posts p WHERE p.job_id=j.id
                                 AND p.status IN ('posted','simulated')), '{{}}') AS platforms,
-                      j.scheduled_platform,
+                      j.scheduled_platform, j.post_format,
                       COALESCE((SELECT MAX(a.created_at) FROM audit_log a WHERE a.job_id=j.id AND a.action IN ('job_submitted','job_resubmitted')), j.created_at) AS submitted_at
                FROM content_jobs j JOIN users u ON u.userid=j.owner_id
                WHERE {U(user)} AND j.status NOT IN ('generating','failed') AND j.created_at >= %s
@@ -904,6 +904,7 @@ def build_router(pool, require_super, audit, notify, notify_admins, check_passwo
 
     def _decorate(x, words, scan):
         x["type"] = "video" if x["video"] else ("carousel" if x["images"] >= 3 else ("image" if x["images"] else "text"))
+        x["post_type"] = media.FORMATS.get(x.pop("post_format") or "", "")
         x["risk"] = risk_of([x["title"], x["instruction"], x["description"], " ".join(x["hashtags"] or [])], words) if scan \
             else {"level": "low", "score": 0, "words": [], "groups": {}}
         x["tab"] = "flagged" if x["flagged"] else next((k for k, v in TAB_STATUS.items() if x["status"] in v), "other")
@@ -1246,7 +1247,7 @@ def build_router(pool, require_super, audit, notify, notify_admins, check_passwo
             raise HTTPException(400, "Template name must be 3 to 100 characters.")
         if body.status not in ("active", "paused"):
             raise HTTPException(400, "Status must be active or paused.")
-        if body.post_format not in ("post", "image", "video", "reel", "carousel"):
+        if body.post_format not in media.FORMATS:
             raise HTTPException(400, "Unknown post format.")
         plats = [p for p in body.platforms if p in PLATFORMS]
         steps = [s.strip()[:30] for s in body.steps if s.strip()][:8] or ["Input", "AI Generate", "Publish"]

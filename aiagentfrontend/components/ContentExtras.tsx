@@ -3,8 +3,9 @@
 import { useCallback, useEffect, useState } from "react";
 import { CheckCircle2, Lightbulb, Sparkles } from "lucide-react";
 import { api } from "@/lib/api";
+import { postTypeLabel, type PostType } from "@/lib/postTypes";
+import { PostTypePicker } from "./PostTypePicker";
 
-const FORMATS = [["post", "Post"], ["image", "Image"], ["video", "Video"], ["reel", "Reel/Short"], ["carousel", "Carousel"]] as const;
 export const TONES = ["Professional", "Friendly", "Playful", "Inspirational", "Bold", "Formal", "Warm"];
 export const LANGS = ["English", "Hindi", "Telugu", "Tamil", "Kannada", "Malayalam", "Marathi", "Bengali", "Gujarati"];
 const Bad = ({ text }: { text: string }) => (text ? <p role="alert" className="mt-3 rounded-lg bg-red-500/15 px-3 py-2 text-sm text-red-300">{text}</p> : null);
@@ -137,7 +138,7 @@ export function newPostForm(prompt: string, format: string, kit: Kit | null, at?
 
 export function BulkTab({ kit, onMade }: { kit: Kit | null; onMade: () => void }) {
   const [text, setText] = useState("");
-  const [format, setFormat] = useState("post");
+  const [format, setFormat] = useState<PostType | "">("");
   const [busy, setBusy] = useState(false);
   const [out, setOut] = useState<{ line: string; ok: boolean; note: string }[]>([]);
   const lines = text.split("\n").map((l) => l.trim()).filter((l) => l.length >= 5);
@@ -158,12 +159,10 @@ export function BulkTab({ kit, onMade }: { kit: Kit | null; onMade: () => void }
     <section className="sf-panel p-5">
       <h2 className="text-lg font-bold">Bulk Create</h2>
       <p className="mb-3 text-sm text-violet-200/70">Write one post idea on each line. They wait in a queue and are made one after another. Each one uses today&apos;s credits.</p>
-      <textarea value={text} onChange={(e) => setText(e.target.value)} rows={7} placeholder={"One image about our new villas in Kokapet\nA 10 second video of our site visit weekend\nThree images about home loan help"} className="sf-input w-full" />
+      <textarea value={text} onChange={(e) => setText(e.target.value)} rows={7} placeholder={"Our new villas in Kokapet\nOur site visit weekend\nHow we help with home loans"} className="sf-input w-full" />
+      <div className="mt-3 max-w-2xl"><PostTypePicker label="Every line becomes a" value={format} onChange={setFormat} /></div>
       <div className="mt-3 flex flex-wrap items-center gap-2">
-        <label className="flex items-center gap-2 text-sm">When a line does not say, make a
-          <select value={format} onChange={(e) => setFormat(e.target.value)} className="sf-input h-10 w-auto">{FORMATS.map(([k, l]) => <option key={k} value={k}>{l}</option>)}</select>
-        </label>
-        <button type="button" onClick={run} disabled={busy || !lines.length || lines.length > 10} className="sf-btn px-6 py-2.5 text-sm">{busy ? "Sending…" : `Make ${lines.length} post${lines.length === 1 ? "" : "s"}`}</button>
+        <button type="button" onClick={run} disabled={busy || !format || !lines.length || lines.length > 10} className="sf-btn px-6 py-2.5 text-sm">{busy ? "Sending…" : !format ? "Choose the type first" : `Make ${lines.length} post${lines.length === 1 ? "" : "s"} (${postTypeLabel(format)})`}</button>
         {lines.length > 10 && <span className="text-sm text-amber-200">Use at most 10 lines at a time.</span>}
       </div>
       <ul className="mt-4 space-y-1.5 text-sm">

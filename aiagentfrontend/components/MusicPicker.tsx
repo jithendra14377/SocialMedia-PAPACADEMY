@@ -4,14 +4,14 @@ import { useEffect, useRef, useState } from "react";
 import { Music, Pause, Play } from "lucide-react";
 import { api } from "@/lib/api";
 
-type Track = { id: string; label: string; own: boolean };
+type Track = { id: string; label: string; own: boolean; ai?: boolean };
 
 export function MusicPicker({ value, onChange }: { value: string; onChange: (id: string) => void }) {
   const [list, setList] = useState<Track[]>([]);
   const [playing, setPlaying] = useState(false);
   const player = useRef<HTMLAudioElement>(null);
   useEffect(() => { api<Track[]>("/music").then(setList).catch(() => {}); }, []);
-  const track = value && value !== "none" ? value : "";
+  const track = value && value !== "none" && !value.startsWith("ai:") ? value : "";
   function listen() {
     const p = player.current;
     if (!p) return;

@@ -20,7 +20,7 @@ const SOURCES: [string, Brand][] = [["Instagram", "instagram"], ["Facebook", "fa
 const TOOLS: Record<ToolKey, { title: string; sub: string; Icon: typeof FileText; href: string }> = {
   content: { title: "Writer", sub: "Understands your words, writes captions and hashtags", Icon: FileText, href: "/app/content" },
   image: { title: "Image maker", sub: "Makes the pictures you ask for", Icon: ImageIcon, href: "/app/content?format=image" },
-  video: { title: "Video maker", sub: "Makes real AI videos", Icon: Film, href: "/app/content?format=video" },
+  video: { title: "Video maker", sub: "Makes real AI videos", Icon: Film, href: "/app/content?format=reel" },
   publisher: { title: "Publisher", sub: "Posts after your admin approves", Icon: Send, href: "/app/pending" },
 };
 const KEYS = Object.keys(TOOLS) as ToolKey[];

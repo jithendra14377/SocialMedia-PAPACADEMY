@@ -20,6 +20,8 @@ CREATE TABLE IF NOT EXISTS admin_businesses (
     created_at    TIMESTAMPTZ  NOT NULL DEFAULT NOW(),
     updated_at    TIMESTAMPTZ  NOT NULL DEFAULT NOW()
 );
+-- The real business type the Super Admin types when they pick "Other"
+ALTER TABLE admin_businesses ADD COLUMN IF NOT EXISTS type_name VARCHAR(60) NOT NULL DEFAULT '';
 CREATE UNIQUE INDEX IF NOT EXISTS admin_businesses_name_uq ON admin_businesses (admin_id, LOWER(name));
 
 -- ---------- 2. Each user's business and restrictions ----------
@@ -63,6 +65,7 @@ CREATE TABLE IF NOT EXISTS business_requests (
     decision_note  TEXT         NOT NULL DEFAULT '',
     created_at     TIMESTAMPTZ  NOT NULL DEFAULT NOW()
 );
+ALTER TABLE business_requests ADD COLUMN IF NOT EXISTS requested_type_name VARCHAR(60) NOT NULL DEFAULT '';
 CREATE INDEX IF NOT EXISTS idx_business_requests_status ON business_requests (status, created_at DESC);
 
 -- ---------- 4. Every blocked attempt (warnings), kept even if the user is deleted later ----------

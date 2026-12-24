@@ -9,13 +9,13 @@ import { Building2, CheckCircle2, Download, Mail, Search, ShieldAlert, Trash2, U
 import {
   Badge, Empty, ErrorNote, Field, Loading, Modal, Panel, Tabs, Toggle, dateText, send, useApi, useFlash,
 } from "@/components/admin/kit";
-import { BUSINESS_TYPES, businessLabel } from "@/lib/business";
+import { BusinessTypeField, typeOk } from "@/components/BusinessTypeField";
 import { timeAgo } from "@/lib/format";
 
 type Biz = { id: number; name: string; type: string; label: string; status: string; user_limit: number; users: number; admin_id: number };
 type Req = {
   id: number; kind: string; user_id: number | null; user_name: string | null; user_email: string | null; admin_id: number;
-  admin_name: string; business_id: number | null; business_name: string | null; business_type: string | null; requested_type: string; requested_label: string;
+  admin_name: string; business_id: number | null; business_name: string | null; business_type: string | null; requested_type: string; requested_label: string; requested_type_name: string; business_label: string;
   requested_name: string; platform: string | null; user_limit: number | null; reason: string; excerpt: string; status: string;
   decision_note: string; created_at: string; decided_at: string | null; decided_by_name: string | null; strikes: number | null;
 };
@@ -98,7 +98,7 @@ function Requests({ onChange }: { onChange: () => void }) {
   const [note, setNote] = useState("");
   const [mode, setMode] = useState<"existing" | "new">("existing");
   const [bizId, setBizId] = useState("");
-  const [nb, setNb] = useState({ name: "", business_type: "other", user_limit: 5 });
+  const [nb, setNb] = useState({ name: "", business_type: "other", type_name: "", user_limit: 5 });
   const [reset, setReset] = useState(true);
   const [err, setErr] = useState("");
   const items = data?.items ?? [];
@@ -110,7 +110,7 @@ function Requests({ onChange }: { onChange: () => void }) {
     setApprove(r); setNote(""); setErr(""); setReset(true);
     setMode(r.kind === "new_business" || !same ? "new" : "existing");
     setBizId(String(same?.id ?? list.find((b) => b.id !== r.business_id)?.id ?? ""));
-    setNb({ name: r.requested_name || "", business_type: r.requested_type || "other", user_limit: r.user_limit ?? 5 });
+    setNb({ name: r.requested_name || "", business_type: r.requested_type || "other", type_name: r.requested_type_name ?? "", user_limit: r.user_limit ?? 5 });
   }
   async function doApprove() {
     if (!approve) return;
@@ -149,7 +149,7 @@ function Requests({ onChange }: { onChange: () => void }) {
                     {r.platform && <span className="font-normal text-violet-200/80"> · {r.platform}</span>}</div>
                   <div className="text-xs text-violet-200/75">
                     {r.user_id ? <>User <b>{r.user_name}</b> (ID {r.user_id}{r.user_email ? `, ${r.user_email}` : ""}) · </> : null}
-                    Admin <b>{r.admin_name}</b> (ID {r.admin_id}){r.business_name && <> · works for <b>{r.business_name}</b> ({businessLabel(r.business_type)})</>}
+                    Admin <b>{r.admin_name}</b> (ID {r.admin_id}){r.business_name && <> · works for <b>{r.business_name}</b> ({r.business_label})</>}
                     {r.strikes != null && r.user_id && <> · attempts: {r.strikes}</>}
                   </div>
                   {r.reason && <p className="mt-1 text-xs text-violet-100/90">“{r.reason}”</p>}
@@ -171,7 +171,7 @@ function Requests({ onChange }: { onChange: () => void }) {
 
       <Modal open={!!approve} onClose={() => setApprove(null)} title="Approve request" wide footer={<>
         <button type="button" onClick={() => setApprove(null)} className="sf-btn-ghost px-4 py-2 text-sm">Cancel</button>
-        <button type="button" onClick={doApprove} disabled={approve?.kind !== "unrestrict" && approve?.kind !== "new_business" && mode === "existing" && !bizId}
+        <button type="button" onClick={doApprove} disabled={approve?.kind !== "unrestrict" && approve?.kind !== "new_business" && mode === "existing" ? !bizId : approve?.kind !== "unrestrict" && !typeOk(nb.business_type, nb.type_name)}
           className="sf-btn px-4 py-2 text-sm">Approve</button>
       </>}>
         {approve && (
@@ -197,8 +197,7 @@ function Requests({ onChange }: { onChange: () => void }) {
                 ) : (
                   <div className="grid gap-3 sm:grid-cols-3">
                     <Field label="Business name"><input value={nb.name} onChange={(e) => setNb({ ...nb, name: e.target.value })} className="sf-input h-10 w-full" placeholder="Suresh Restaurant" /></Field>
-                    <Field label="Business type"><select value={nb.business_type} onChange={(e) => setNb({ ...nb, business_type: e.target.value })} className="sf-input h-10 w-full">
-                      {BUSINESS_TYPES.map((t) => <option key={t.key} value={t.key}>{t.label}</option>)}</select></Field>
+                    <Field label="Business type"><BusinessTypeField type={nb.business_type} own={nb.type_name} onChange={(business_type, type_name) => setNb({ ...nb, business_type, type_name })} /></Field>
                     <Field label="Users allowed"><input type="number" min={0} value={nb.user_limit} onChange={(e) => setNb({ ...nb, user_limit: Number(e.target.value) })} className="sf-input h-10 w-full" /></Field>
                   </div>
                 )}

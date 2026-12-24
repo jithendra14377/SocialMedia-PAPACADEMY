@@ -1,0 +1,200 @@
+"""Turns a script into an edited video, the way a video editor works:
+
+  1. the agent writes the script as scenes: what we see, the words on screen, the spoken words
+  2. every scene gets its own length, so the picture changes together with the voice
+  3. every scene starts from its own sharp still. All stills copy the first one, so the person, product and place stay the same
+  4. every scene becomes its own AI clip (models that cut between shots themselves get the whole script in one request)
+  5. ffmpeg edits it: cut to length, short cross-fades, one colour look, words on screen, fade-out
+
+The voice-over and the music are mixed afterwards in media.add_audio.
+"""
+import math
+import os
+import re
+import subprocess
+from concurrent.futures import ThreadPoolExecutor
+
+import media
+
+CROSS = 0.3                     # seconds of cross-fade between two scenes
+MIN_SCENE = 2.0                 # a shorter scene cannot be understood
+WORDS_PER_SECOND = 2.1          # calm speaking speed
+
+
+def scene_count(seconds: float) -> int:
+    """About one new scene every 3.5 seconds, like most reels: 10 s = 3 scenes, 15 s = 4, 30 s = 8."""
+    return max(1, min(8, round(seconds / 3.5)))
+
+
+def max_words(seconds: float) -> int:
+    return max(6, int((seconds - 0.8) * WORDS_PER_SECOND))
+
+
+def clean_scenes(raw, shots, look="") -> list[dict]:
+    """The agent's scenes in one form. Falls back to the plain shot descriptions."""
+    out = []
+    for s in raw or []:
+        if isinstance(s, dict) and str(s.get("shot") or "").strip():
+            out.append({k: " ".join(str(s.get(k) or "").split()) for k in ("shot", "text", "say")})
+    if not out:
+        out = [{"shot": s, "text": "", "say": ""} for s in shots]
+    look = " ".join(str(look or "").split())[:300]
+    for s in out:
+        s["shot"] = (s["shot"][:900] + (f" Same in every scene: {look}" if look else "")).strip()
+        s["text"] = s["text"][:60]
+    return out
+
+
+def scene_lengths(scenes: list[dict], seconds: float) -> list[float]:
+    """Half of the time is shared equally, half follows the number of spoken words. Adds up to exactly `seconds`."""
+    n = len(scenes)
+    words = [len(s["say"].split()) for s in scenes]
+    total = sum(words)
+    share = [0.5 / n + 0.5 * (w / total if total else 1 / n) for w in words]
+    low = min(MIN_SCENE, seconds / n)
+    spare = seconds - low * n
+    lens = [round(low + spare * x, 2) for x in share]
+    lens[-1] = round(seconds - sum(lens[:-1]), 2)
+    return lens
+
+
+# ---------------- the clips ----------------
+def _groups(lens, longest):
+    """For models that make several scenes in one request: consecutive scenes that fit into one clip."""
+    out, now = [], []
+    for i, x in enumerate(lens):
+        if now and sum(lens[j] for j in now) + x + CROSS > longest:
+            out.append(now)
+            now = []
+        now.append(i)
+    return out + [now]
+
+
+def _script(scenes, lens, ids):
+    """[0-3s] ... [3-6s] ...  Google and Seedance read these times and cut between the shots themselves."""
+    t, lines = 0.0, []
+    for i in ids:
+        lines.append(f"[{t:.0f}-{t + lens[i]:.0f}s] {scenes[i]['shot']}")
+        t += lens[i]
+    return "A professionally edited video with clean cuts between these shots. " + "\n".join(lines)
+
+
+def make_clips(m, make, scenes, lens, aspect, folder, refs=(), extra="", log=print):
+    """[(file, length)] in story order. One scene that fails twice is left out, as long as most of the story is there."""
+    if m.get("multi"):
+        jobs = [(_script(scenes, lens, g), sum(lens[i] for i in g), scenes[g[0]]["shot"], g) for g in _groups(lens, m["clip"])]
+    else:
+        jobs = [(s["shot"], lens[i], s["shot"], [i]) for i, s in enumerate(scenes)]
+    ratio = "3:4" if aspect == "4:5" else aspect
+    frames = m["provider"] == "agnes" and not m.get("text_only")
+    first = media.first_frame(jobs[0][2], ratio, refs) if frames else ""
+
+    def one(k):
+        prompt, length, shot, ids = jobs[k]
+        still = first if k == 0 else (media.first_frame(shot, ratio, [first] if first else refs, same=bool(first)) if frames else "")
+        error = None
+        for attempt in range(2):
+            try:
+                log(f"[director] {m['id']} scene {k + 1} of {len(jobs)}: {shot[:70]}")
+                raw = make(m, prompt + extra, length + CROSS, aspect, still)
+                if not raw or len(raw) < 5000:
+                    raise media.MediaError("the clip came back empty")
+                path = folder / f"scene_{k + 1}.mp4"
+                path.write_bytes(raw)
+                return path, length, ids
+            except media.KeyProblem:
+                raise
+            except Exception as e:
+                error, still = e, ""        # the second try uses the words only
+                print(f"[director] scene {k + 1}, try {attempt + 1}: {str(e)[:200]}")
+        return error
+
+    at_once = max(1, min(len(jobs), media.env_int("AGNES_VIDEO_SLOTS", 1) if m["provider"] == "agnes" else 3))
+    with ThreadPoolExecutor(max_workers=at_once) as pool:
+        got = list(pool.map(one, range(len(jobs))))
+    good = [g for g in got if isinstance(g, tuple)]
+    if len(good) < math.ceil(len(jobs) * 0.6):
+        raise next(g for g in got if not isinstance(g, tuple))
+    return good
+
+
+# ---------------- the words on screen ----------------
+def _time(t):
+    return f"{int(t // 3600)}:{int(t % 3600 // 60):02d}:{t % 60:05.2f}"
+
+
+def write_captions(lines, W, H, path):
+    """An .ass subtitle file: [(start, end, words)]. Its renderer also joins Telugu, Hindi and other Indian letters correctly."""
+    font = media.env("CAPTION_FONT") or ("Nirmala UI" if os.name == "nt" else "Noto Sans")
+    size = int(min(W, H) * 0.078)
+    low = int(H * (0.20 if H > W else 0.09))              # above the buttons of Instagram and YouTube on a tall video
+    head = (f"[Script Info]\nScriptType: v4.00+\nPlayResX: {W}\nPlayResY: {H}\nWrapStyle: 0\nScaledBorderAndShadow: yes\n\n"
+            "[V4+ Styles]\nFormat: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, "
+            "Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding\n"
+            f"Style: Main,{font},{size},&H00FFFFFF,&H00FFFFFF,&H00201010,&H80000000,-1,0,0,0,100,100,0,0,1,{max(2, size // 16)},{max(1, size // 24)},"
+            f"2,{int(W * 0.08)},{int(W * 0.08)},{low},1\n\n[Events]\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n")
+    body = ""
+    for a, b, words in lines:
+        words = re.sub(r"[{}\\\r\n]", " ", words).strip()
+        if words:
+            body += f"Dialogue: 0,{_time(a)},{_time(b)},Main,,0,0,0,,{{\\fad(180,140)\\fscx88\\fscy88\\t(0,180,\\fscx100\\fscy100)}}{words}\n"
+    if not body:
+        return False
+    path.write_text(head + body, encoding="utf-8")
+    return True
+
+
+def can_caption() -> bool:
+    try:
+        p = subprocess.run([media.ffmpeg_path(), "-hide_banner", "-filters"], capture_output=True, text=True, timeout=30)
+        return bool(re.search(r"\sass\s", p.stdout))
+    except Exception:
+        return False
+
+
+# ---------------- the edit ----------------
+def edit(clips, scenes, lens, seconds, aspect, out, captions=True):
+    """Joins the clips into one video of exactly `seconds` seconds."""
+    W, H = media.VIDEO_SIZE.get(aspect, (1080, 1080))
+    n, out = len(clips), out.resolve()
+    scale = seconds / sum(c[1] for c in clips)             # more than 1 only when a scene was left out
+    takes = [c[1] * scale for c in clips]
+    cross = min(CROSS, min(takes) / 3) if n > 1 else 0
+    cmd, parts = [media.ffmpeg_path(), "-y", "-hide_banner"], []
+    for i, (path, _, _) in enumerate(clips):
+        cmd += ["-i", str(path.resolve())]
+        need, have = takes[i] + (cross if i < n - 1 else 0), media.clip_seconds(path)
+        # a clip that is a little too short is slowed down a little; the last picture is held only for what is still missing
+        slow = min(1.35, max(1.0, need / max(0.1, have)))
+        parts.append(f"[{i}:v]setpts={slow:.4f}*(PTS-STARTPTS),scale={W}:{H}:force_original_aspect_ratio=increase,crop={W}:{H},fps=25,"
+                     f"eq=contrast=1.03:saturation=1.05,setsar=1,format=yuv420p,tpad=stop_mode=clone:stop_duration=30,"
+                     f"trim=0:{need:.3f},setpts=PTS-STARTPTS,settb=AVTB[v{i}]")
+        sound = f"[{i}:a]atempo={1 / slow:.4f},aformat=sample_fmts=fltp:sample_rates=44100:channel_layouts=stereo,apad," if media.has_sound(path) \
+            else "anullsrc=channel_layout=stereo:sample_rate=44100,"
+        parts.append(f"{sound}atrim=0:{need:.3f},asetpts=PTS-STARTPTS[a{i}]")
+    v, a, at = "v0", "a0", 0.0
+    for i in range(1, n):
+        at += takes[i - 1]
+        kind = "fade" if i % 2 else "smoothleft"
+        parts.append(f"[{v}][v{i}]xfade=transition={kind}:duration={cross:.3f}:offset={at:.3f}[x{i}]")
+        parts.append(f"[{a}][a{i}]acrossfade=d={cross:.3f}[y{i}]")
+        v, a = f"x{i}", f"y{i}"
+    last = f"fade=t=out:st={max(0, seconds - 0.4):.2f}:d=0.4"
+    ass = out.parent / "_captions.ass"
+    if captions:
+        lines, t = [], 0.0
+        at_scale = [x * scale for x in lens]
+        for _, _, ids in clips:
+            for i in ids:
+                lines.append((t + 0.25, min(seconds - 0.15, t + at_scale[i] - 0.1), scenes[i]["text"]))
+                t += at_scale[i]
+        if write_captions(lines, W, H, ass) and can_caption():
+            last = f"ass={ass.name}," + last                 # the name only: ffmpeg runs in that folder, so a Windows path cannot break it
+    parts.append(f"[{v}]{last}[vo]")
+    try:
+        media._run(cmd + ["-filter_complex", ";".join(parts), "-map", "[vo]", "-map", f"[{a}]", "-t", f"{seconds:.2f}", "-c:v", "libx264",
+                          "-preset", "veryfast", "-crf", "19", "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "160k", "-movflags", "+faststart",
+                          str(out)], timeout=900, cwd=str(out.parent))
+    finally:
+        ass.unlink(missing_ok=True)
+    return media.clip_seconds(out)

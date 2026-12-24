@@ -42,6 +42,7 @@ import daily
 import planner
 import reports
 import soundbank
+import studio_tools
 import worker
 from fastapi.responses import JSONResponse
 from settings_mail import email_password_changed, email_welcome, get_system
@@ -72,6 +73,8 @@ async def lifespan(app: FastAPI):
         with pool.connection() as conn:
             missing = [t for t in ("superadmins", "admins", "users", "admin_tab_access", "password_otps", "user_identities")
                        if not conn.execute("SELECT to_regclass(%s) IS NOT NULL AS ok", (f"public.{t}",)).fetchone()["ok"]]
+        if not missing:
+            business.add_columns()
         if missing:
             print("\n" + "=" * 70 + "\n[database] NOT UPDATED YET - missing: " + ", ".join(missing)
                   + "\n[database] Stop the backend and run:  python setup_db.py\n" + "=" * 70 + "\n")
@@ -301,11 +304,11 @@ def signup_admins():
     with pool.connection() as conn:
         rows = conn.execute("SELECT adminid AS id, adminfullname AS name, businesstype AS business FROM admins "
                             "WHERE is_active ORDER BY adminfullname").fetchall()
-        biz = conn.execute("SELECT b.id, b.admin_id, b.name, b.business_type, b.user_limit, "
+        biz = conn.execute("SELECT b.id, b.admin_id, b.name, b.business_type, b.type_name, b.user_limit, "
                            "(SELECT COUNT(*) FROM users u WHERE u.business_id=b.id) AS used FROM admin_businesses b "
                            "WHERE b.status='active' ORDER BY b.id").fetchall()
     for a in rows:
-        a["businesses"] = [{"id": b["id"], "name": b["name"], "type": business.label(b["business_type"]),
+        a["businesses"] = [{"id": b["id"], "name": b["name"], "type": business.label(b["business_type"], b["type_name"]),
                             "full": b["used"] >= b["user_limit"]} for b in biz if b["admin_id"] == a["id"]]
     return {"admins": rows}
 
@@ -678,6 +681,7 @@ def media_plan(body: PlanIn, user=Depends(current_user)):
     """What the agent understood from the words, shown on the Content page BEFORE anything is made."""
     p = media.plan_media(body.prompt[:4000], body.post_format)
     return {**p, "video_ready": bool(media.video_chain()) and bool(media.ffmpeg_path()), "image_ready": bool(media.image_chain()),
+            "voice_ready": studio_tools.voice_ready(),
             "max_images": media.MAX_IMAGES, "max_seconds": media.MAX_VIDEO_SECONDS, "min_seconds": media.MIN_VIDEO_SECONDS}
 
 
@@ -690,7 +694,8 @@ def _options(raw: str) -> dict | None:
         track = str(o.get("track") or "")        # the music picked on the Content page: "" = the agent chooses
         return {"images": max(0, min(media.MAX_IMAGES, int(o.get("images") or 0))), "video": bool(o.get("video")),
                 "seconds": int(o.get("seconds") or 0), "aspect": str(o.get("aspect") or ""), "sound": bool(o.get("sound", True)),
-                "edited": bool(o.get("edited")), "track": track if track == "none" or track in soundbank.tracks() else ""}
+                "edited": bool(o.get("edited")), "track": track if track == "none" or soundbank.known(track) else "",
+                **{k: bool(o[k]) for k in ("voice", "captions") if k in o}, "style": "single" if o.get("style") == "single" else "scenes"}
     except (ValueError, TypeError, AttributeError):
         raise HTTPException(400, "The image and video choice could not be read. Reload the page.")
 
@@ -715,8 +720,8 @@ async def create_job(
         raise HTTPException(400, "That image model is not available.")
     if video_model != "auto" and video_model not in VIDEO_BY_ID:
         raise HTTPException(400, "That video model is not available.")
-    if post_format not in ("", "post", "image", "video", "reel", "carousel"):
-        post_format = ""
+    if post_format not in media.FORMATS:
+        raise HTTPException(400, "Choose what to make first: Single image, Carousel, Reel, YouTube Short, Video, or Images and video.")
     prompt = prompt.strip()[:4000]
     instruction = instruction.strip()
     if not 5 <= len(instruction) <= 4000:
@@ -780,8 +785,8 @@ async def create_job(
             raise HTTPException(429, "Too many jobs this hour. Try again later.")
         # brands.py adds a line with the business name to the saved text, so that line is allowed after the same words
         twin = conn.execute("SELECT id FROM content_jobs WHERE owner_id=%s AND status='generating' AND created_at > NOW() - "
-                            "INTERVAL '10 minutes' AND (instruction=%s OR starts_with(instruction, %s))",
-                            (user["id"], instruction, instruction + "\nThis post is for ")).fetchone()
+                            "INTERVAL '10 minutes' AND post_format=%s AND (instruction=%s OR starts_with(instruction, %s))",
+                            (user["id"], post_format, instruction, instruction + "\nThis post is for ")).fetchone()
         if twin:      # a double click, or the same request sent again: never pay twice for it
             raise HTTPException(409, f"The agent is already making this post ({post_code(twin['id'])}). Wait until it is ready.")
         job = conn.execute(
@@ -789,7 +794,7 @@ async def create_job(
             "user_prompt, post_format, image_model, video_model, template_id, media_options, scheduled_at, scheduled_platform) "
             "VALUES (%s,%s,'','generating',%s,%s,%s,%s,%s,%s,%s,%s,%s,%s) RETURNING id",
             (user["id"], instruction, content_type, model, prompt, post_format, image_model, video_model, tpl,
-             Jsonb({**{k: plan[k] for k in ("images", "video", "seconds", "aspect", "sound")}, "track": (opts or {}).get("track", "")}), planned, "all" if planned else None),
+             Jsonb({**{k: plan[k] for k in ("images", "video", "seconds", "aspect", "sound", "voice", "captions", "style")}, "track": (opts or {}).get("track", "")}), planned, "all" if planned else None),
         ).fetchone()
         daily.reserve(conn, user["id"], user.get("admin_id"), job["id"], need_images, 1 if plan["video"] else 0)   # today's credits
         audit(conn, user["id"], "job_created", job["id"])
@@ -817,7 +822,7 @@ def list_jobs(user=Depends(current_user)):
             """
             SELECT j.id, 'POST-' || (100000 + j.id) AS post_code, j.status, j.seo_title,
                    left(j.instruction, 100) AS instruction, j.created_at, j.scheduled_at, j.scheduled_platform,
-                   j.updated_at, j.first_publish_at, j.pub_state, j.pub_after, j.rejection_reason, j.selected_asset_ids, j.content_type,
+                   j.updated_at, j.first_publish_at, j.pub_state, j.pub_after, j.rejection_reason, j.selected_asset_ids, j.content_type, j.post_format,
                    (SELECT string_agg(b.name, ', ' ORDER BY b.name) FROM brands b WHERE b.id = ANY(j.brand_ids)) AS business,
                    COALESCE((SELECT jsonb_agg(jsonb_build_object('platform', p.platform, 'status', p.status, 'account', p.account_name,
                              'error', p.error) ORDER BY p.id) FROM platform_posts p WHERE p.job_id=j.id AND p.status <> 'skipped'), '[]') AS results,
@@ -993,8 +998,51 @@ def _post_text(title, description, copy) -> str:
     return "\n".join(str(x) for x in (title, description, *dict.fromkeys((copy or {}).values())) if x)
 
 
+def post_types(images: int, video: bool) -> list[str]:
+    """The post types that fit what the user selected."""
+    if video:
+        return ["post"] if images else ["reel", "short", "video"]
+    return ["carousel"] if images > 1 else ["image"] if images else ["post"]
+
+
+@app.post("/api/jobs/{job_id}/reel")
+def pictures_to_reel(job_id: int, user=Depends(require_user)):
+    """Turns the selected pictures into a vertical video with movement and music, so they can go out as a Reel or a Short."""
+    job = get_job_or_404(job_id, user)
+    if job["owner_id"] != user["id"] or job["status"] not in ("draft", "rejected"):
+        raise HTTPException(409, "This can be done only with your own post, before it is sent to the admin.")
+    if not media.ffmpeg_path():
+        raise HTTPException(409, "ffmpeg is not installed on the server, so a video cannot be made.")
+    with pool.connection() as conn:
+        have = conn.execute("SELECT id, kind, storage_path, provider FROM assets WHERE job_id=%s ORDER BY id", (job_id,)).fetchall()
+        about = conn.execute("SELECT content_type, COALESCE(seo_title, '') || ' ' || LEFT(COALESCE(user_prompt, ''), 300) AS topic "
+                             "FROM content_jobs WHERE id=%s", (job_id,)).fetchone()
+    pics = [a for a in have if a["kind"] == "image"]
+    chosen = [a for i in (job["selected_asset_ids"] or []) for a in pics if a["id"] == i] or (pics if len(pics) == 1 else [])
+    if not chosen:
+        raise HTTPException(409, "First click the pictures that go into the reel.")
+    if sum(1 for a in have if a["provider"] == "pictures") >= 3:
+        raise HTTPException(409, "You already made 3 reels from the pictures of this post. Pick one of them.")
+    try:
+        path, seconds = media.pictures_video([STORAGE_DIR / a["storage_path"] for a in chosen[:5]], STORAGE_DIR / f"job_{job_id}",
+                                             about["content_type"] or "", about["topic"])
+    except Exception as e:
+        print(f"[main] job {job_id} pictures to reel: {e!r}")
+        raise HTTPException(500, "The reel could not be made from these pictures. Try again.")
+    with pool.connection() as conn:
+        aid = conn.execute("INSERT INTO assets (job_id, kind, storage_path, provider) VALUES (%s,'video',%s,'pictures') RETURNING id",
+                           (job_id, str(path.relative_to(STORAGE_DIR)).replace("\\", "/"))).fetchone()["id"]
+        conn.execute("UPDATE content_jobs SET selected_asset_ids=%s, updated_at=NOW() WHERE id=%s", ([aid], job_id))
+        audit(conn, user["id"], "reel_from_pictures", job_id, {"pictures": len(chosen), "seconds": seconds})
+    return {"asset_id": aid, "seconds": seconds}
+
+
+class SubmitIn(BaseModel):
+    post_format: str = ""       # image | carousel | reel | short | video | post
+
+
 @app.post("/api/jobs/{job_id}/submit")
-def submit_job(job_id: int, user=Depends(require_user)):
+def submit_job(job_id: int, body: SubmitIn | None = None, user=Depends(require_user)):
     """The user pressed OK: send a draft (or a revoked item) to the admin."""
     job = get_job_or_404(job_id, user)
 
@@ -1015,23 +1063,31 @@ def submit_job(job_id: int, user=Depends(require_user)):
         have = conn.execute("SELECT id, kind FROM assets WHERE job_id=%s", (job_id,)).fetchall()
         if _needs_choice(job, have):
             raise HTTPException(409, "First click the picture (or the video) you want to post, then send it.")
+        picked = [a for a in have if a["id"] in (job["selected_asset_ids"] or [])] or have
+        fits = post_types(sum(1 for a in picked if a["kind"] == "image"), any(a["kind"] == "video" for a in picked))
+        fmt = (body.post_format if body else "") or (job["post_format"] if job["post_format"] in fits else "") or (fits[0] if len(fits) == 1 else "")
+        if not fmt:
+            raise HTTPException(409, "Choose how the video goes out: Reel, YouTube Short or Video.")
+        if fmt not in fits:
+            raise HTTPException(409, f"{media.FORMATS.get(fmt, 'This post type')} does not fit what you selected. "
+                                     f"Choose {' or '.join(media.FORMATS[f] for f in fits)}, or change the selection.")
         daily.take_submit(conn, user["id"], user.get("admin_id"), job_id)
         sent = conn.execute(
             "UPDATE content_jobs SET status='pending_approval', submitted_at=NOW(), pub_state=NULL, pub_after=NULL, "
-            "rejection_reason=NULL, updated_at=NOW() WHERE id=%s AND status IN ('draft','rejected')",
-            (job_id,)
+            "post_format=%s, rejection_reason=NULL, updated_at=NOW() WHERE id=%s AND status IN ('draft','rejected')",
+            (fmt, job_id)
         ).rowcount
         if not sent:
             raise HTTPException(409, "This post was already sent.")
 
-        audit(conn, user["id"], "job_submitted", job_id)
+        audit(conn, user["id"], "job_submitted", job_id, {"post_type": media.FORMATS[fmt]})
 
         notify_admins(
             conn,
             "approval_request",
             "approvals",
             job_id,
-            f"New content waiting for approval: POST ID {code} from {user['name']}"
+            f"New content waiting for approval: POST ID {code} ({media.FORMATS[fmt]}) from {user['name']}"
         )
 
     return {"ok": True, "post_code": code}
@@ -1580,9 +1636,11 @@ def admin_approvals(status: str = "pending", user_id: int | None = None, date_fr
                       AND (j.selected_asset_ids = '{}' OR a.id = ANY(j.selected_asset_ids)) ORDER BY a.id LIMIT 1) AS thumb,
                      EXISTS (SELECT 1 FROM assets a WHERE a.job_id = j.id AND a.kind = 'video'
                       AND (j.selected_asset_ids = '{}' OR a.id = ANY(j.selected_asset_ids))) AS has_video,
-                     j.scheduled_at, j.scheduled_platform, u.adminid AS admin_id, ad.adminfullname AS admin_name,
+                     j.scheduled_at, j.scheduled_platform, j.post_format, u.adminid AS admin_id, ad.adminfullname AS admin_name,
                      COALESCE((SELECT string_agg(b.name, ', ' ORDER BY b.name) FROM brands b WHERE b.id = ANY(j.brand_ids)), ub.name) AS business,
-                     COALESCE((SELECT array_agg(DISTINCT b.category) FROM brands b WHERE b.id = ANY(j.brand_ids)), ARRAY[ub.business_type]) AS business_types
+                     COALESCE((SELECT array_agg(DISTINCT b.category) FROM brands b WHERE b.id = ANY(j.brand_ids)), ARRAY[ub.business_type]) AS business_types,
+                     COALESCE((SELECT string_agg(DISTINCT x.type_name, ', ') FROM brands b JOIN admin_businesses x ON x.id = b.business_id
+                               WHERE b.id = ANY(j.brand_ids) AND x.business_type = 'other' AND x.type_name <> ''), ub.type_name) AS type_name
               FROM content_jobs j JOIN users u ON u.userid = j.owner_id LEFT JOIN admins ad ON ad.adminid = u.adminid
               LEFT JOIN admin_businesses ub ON ub.id = u.business_id
               WHERE j.status = ANY(%(st)s)
@@ -1608,7 +1666,7 @@ def admin_approvals(status: str = "pending", user_id: int | None = None, date_fr
             "COALESCE(SUM((status = 'rejected')::int),0) AS revoked FROM content_jobs j "
             "WHERE %(aid)s::bigint IS NULL OR j.owner_id IN (SELECT userid FROM users WHERE adminid = %(aid)s::bigint)",
             {"aid": admin_id_of(user)}).fetchone()
-    items = [{**r, "business_label": ", ".join(business.label(t) for t in (r["business_types"] or []) if t)} for r in rows]
+    items = [{**r, "post_type": media.FORMATS.get(r["post_format"] or "", ""), "business_label": ", ".join(business.label(t, r["type_name"]) for t in (r["business_types"] or []) if t)} for r in rows]
     return {"items": items, "counts": {k: int(v) for k, v in c.items()}}
 # ---------------- Audit log ----------------
 @app.get("/api/audit")

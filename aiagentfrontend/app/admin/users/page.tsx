@@ -10,7 +10,7 @@ import {
   StatusBadge, Tabs, bytes, dateText, downloadCsv, limitText, num, send, title, useApi, useFlash,
 } from "@/components/admin/kit";
 import { timeAgo } from "@/lib/format";
-import { BUSINESS_TYPES } from "@/lib/business";
+import { BusinessTypeField, typeOk } from "@/components/BusinessTypeField";
 
 type Summary = {
   kpi: { total: number; total_delta: number | null; active: number; active_delta: number | null; inactive: number; paid: number; new_month: number; new_delta: number | null };
@@ -279,7 +279,7 @@ function EditUser({ row, isSuper, onClose, onSaved, flash }: { row: Row; isSuper
 }
 
 function AskBusiness({ onClose, onSent, flash }: { onClose: () => void; onSent: () => void; flash: Flash }) {
-  const [f, setF] = useState({ business_name: "", business_type: "other", user_limit: 5, reason: "" });
+  const [f, setF] = useState({ business_name: "", business_type: "real_estate", type_name: "", user_limit: 5, reason: "" });
   const [busy, setBusy] = useState(false);
   async function save() {
     setBusy(true);
@@ -288,12 +288,11 @@ function AskBusiness({ onClose, onSent, flash }: { onClose: () => void; onSent: 
   return (
     <Modal open onClose={onClose} title="Ask the Super Admin for another business" footer={<>
       <button type="button" onClick={onClose} className="sf-btn-ghost h-10 px-4 text-sm">Cancel</button>
-      <button type="button" disabled={busy || f.business_name.trim().length < 2} onClick={save} className="sf-btn h-10 px-4 text-sm">Send request</button></>}>
+      <button type="button" disabled={busy || f.business_name.trim().length < 2 || !typeOk(f.business_type, f.type_name)} onClick={save} className="sf-btn h-10 px-4 text-sm">Send request</button></>}>
       <div className="space-y-3">
         <Field label="Business name"><input className="sf-input" value={f.business_name} onChange={(e) => setF({ ...f, business_name: e.target.value })} placeholder="Suresh Restaurant" /></Field>
         <div className="grid grid-cols-2 gap-3">
-          <Field label="Business type"><select className="sf-input" value={f.business_type} onChange={(e) => setF({ ...f, business_type: e.target.value })}>
-            {BUSINESS_TYPES.map((t) => <option key={t.key} value={t.key}>{t.label}</option>)}</select></Field>
+          <Field label="Business type"><BusinessTypeField type={f.business_type} own={f.type_name} onChange={(business_type, type_name) => setF({ ...f, business_type, type_name })} /></Field>
           <Field label="Users needed"><input className="sf-input" type="number" min={0} value={f.user_limit} onChange={(e) => setF({ ...f, user_limit: Number(e.target.value) })} /></Field>
         </div>
         <Field label="Why (optional)"><input className="sf-input" value={f.reason} onChange={(e) => setF({ ...f, reason: e.target.value })} placeholder="We opened a new restaurant" /></Field>

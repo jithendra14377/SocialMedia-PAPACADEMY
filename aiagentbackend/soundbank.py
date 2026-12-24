@@ -66,6 +66,14 @@ def tracks() -> dict[str, dict]:
     return out
 
 
+def known(track_id: str) -> bool:
+    """A track, or a switched-on AI music tool, from the Music list."""
+    if track_id.startswith("ai:"):
+        import studio_tools
+        return track_id in {t["id"] for t in studio_tools.music_tools()}
+    return track_id in tracks()
+
+
 def pick_music(mood: str, content_type: str = "", topic: str = "") -> dict | None:
     """The track that fits best: the mood words first, then the topic of the post, then the kind of content."""
     lib = tracks()
@@ -96,7 +104,9 @@ def build_router(require_user) -> APIRouter:
 
     @r.get("/api/music")
     def music(user=Depends(require_user)):
-        return [{"id": k, "label": t["label"], "own": t["own"]} for k, t in tracks().items()]
+        import studio_tools
+        return [{**t, "own": False, "ai": True} for t in studio_tools.music_tools()] + \
+            [{"id": k, "label": t["label"], "own": t["own"], "ai": False} for k, t in tracks().items()]
 
     @r.get("/api/music/{track_id}/file")
     def listen(track_id: str, user=Depends(require_user)):

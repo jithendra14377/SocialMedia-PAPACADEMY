@@ -5,4 +5,3 @@ export const BUSINESS_TYPES: { key: string; label: string }[] = [
   { key: "travel", label: "Travel & tourism" }, { key: "product", label: "Shop & products" }, { key: "events", label: "Events & weddings" },
   { key: "jobs", label: "Jobs & recruitment" }, { key: "other", label: "Other" },
 ];
-export const businessLabel = (k: string | null | undefined) => BUSINESS_TYPES.find((t) => t.key === k)?.label ?? (k ? k.replace(/_/g, " ") : "");

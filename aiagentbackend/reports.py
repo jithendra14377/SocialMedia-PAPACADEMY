@@ -17,6 +17,7 @@ from fastapi import APIRouter, Depends, HTTPException, Response
 import business
 import xlsx
 from accounts import admin_id_of, is_super
+from media import FORMATS
 
 PLATFORM_NAMES = {"instagram": "Instagram", "facebook": "Facebook", "youtube": "YouTube", "linkedin": "LinkedIn",
                   "x": "X (Twitter)", "tiktok": "TikTok"}
@@ -68,6 +69,8 @@ def posts(conn, d1: date, d2: date, aid: int | None = None, *, admin_id: int | N
                  COALESCE((SELECT string_agg(DISTINCT br.name, ', ') FROM brands br WHERE br.id = ANY(j.brand_ids)), ub.name) AS business,
                  COALESCE((SELECT array_agg(DISTINCT br.category) FROM brands br WHERE br.id = ANY(j.brand_ids)),
                           ARRAY[ub.business_type]) AS types,
+                 COALESCE((SELECT string_agg(DISTINCT x.type_name, ', ') FROM brands b JOIN admin_businesses x ON x.id = b.business_id
+                               WHERE b.id = ANY(j.brand_ids) AND x.business_type = 'other' AND x.type_name <> ''), ub.type_name) AS type_name,
                  (SELECT COUNT(*) FROM assets s WHERE s.job_id=j.id AND s.kind='image') AS images,
                  (SELECT COUNT(*) FROM assets s WHERE s.job_id=j.id AND s.kind='video') AS videos,
                  CASE WHEN j.status='failed' THEN (SELECT st.output->>'error' FROM job_steps st WHERE st.job_id=j.id AND st.status='failed'
@@ -95,7 +98,7 @@ def posts(conn, d1: date, d2: date, aid: int | None = None, *, admin_id: int | N
         r["code"] = f"POST-{100000 + r['id']}"
         r["publishing"] = publishing_status(r)
         r["approval"] = APPROVAL.get(r["status"], "Approved")
-        r["type_label"] = ", ".join(business.label(t) for t in (r["types"] or []) if t)
+        r["type_label"] = ", ".join(business.label(t, r["type_name"]) for t in (r["types"] or []) if t)
         r["platforms"] = ", ".join(dict.fromkeys(PLATFORM_NAMES.get(x["platform"], x["platform"]) for x in res))
         r["reason"] = "; ".join(f"{PLATFORM_NAMES.get(x['platform'], x['platform'])}: {x['error']}"
                                 for x in res if x["status"] == "failed" and x["error"]) \
@@ -108,7 +111,7 @@ def posts(conn, d1: date, d2: date, aid: int | None = None, *, admin_id: int | N
 
 KEPT = ("status", "description", "userid", "userfullname", "adminid", "adminfullname", "superadminid", "business", "types", "bids",
         "images", "videos", "results", "ok", "bad", "test", "publishing", "approval", "type_label", "platforms", "reason",
-        "rejection_reason", "scheduled_platform")
+        "rejection_reason", "scheduled_platform", "post_format")
 TIMES = ("created_at", "submitted_at", "decided_at", "first_publish_at", "scheduled_at")
 
 
@@ -129,23 +132,23 @@ def deleted_posts(conn, d1: date, d2: date, aid: int | None = None, *, admin_id:
     a, b = business._bounds(d1)[0], business._bounds(d2)[1]
     logs = conn.execute("""
         SELECT l.created_at, l.detail, u.userid, u.userfullname, a.adminid, a.adminfullname, a.superadminid, u.business_id,
-               ub.name AS business, ub.business_type
+               ub.name AS business, ub.business_type, ub.type_name
         FROM audit_log l LEFT JOIN users u ON u.userid=COALESCE((l.detail->'post'->>'userid')::bigint, l.actor_id)
         LEFT JOIN admins a ON a.adminid=u.adminid LEFT JOIN admin_businesses ub ON ub.id=u.business_id
         WHERE l.action='job_deleted' AND l.created_at >= %s ORDER BY l.created_at""", (a,)).fetchall()
-    current = {x["id"]: x for x in conn.execute("SELECT id, name, business_type FROM admin_businesses").fetchall()} if logs else {}
+    current = {x["id"]: x for x in conn.execute("SELECT id, name, business_type, type_name FROM admin_businesses").fetchall()} if logs else {}
     out = []
     for x in logs:
         kept = (x["detail"] or {}).get("post") or {}
         r = {"status": "draft", "description": "", "types": [x["business_type"]], "bids": [x["business_id"]], "images": 0, "videos": 0,
              "results": [], "ok": 0, "bad": 0, "test": 0, "publishing": "Not published", "approval": "Not known", "platforms": "",
              "reason": "", "rejection_reason": None, "scheduled_platform": None, "instruction": "",
-             "type_label": business.label(x["business_type"]) if x["business_type"] else "",
+             "type_label": business.label(x["business_type"], x["type_name"]) if x["business_type"] else "",
              **{k: x[k] for k in ("userid", "userfullname", "adminid", "adminfullname", "superadminid", "business")}, **kept}
         now = [current[i] for i in (r["bids"] or []) if i in current]
         if now:      # a changed business name or type shows here too, the same as for posts that still exist
             r["business"], r["types"] = ", ".join(n["name"] for n in now), [n["business_type"] for n in now]
-            r["type_label"] = ", ".join(dict.fromkeys(business.label(t) for t in r["types"]))
+            r["type_label"] = ", ".join(dict.fromkeys(business.label(n["business_type"], n["type_name"]) for n in now))
         for k in TIMES:
             r[k] = datetime.fromisoformat(kept[k]) if kept.get(k) else None
         r["id"] = (x["detail"] or {}).get("job_id") or 0
@@ -191,7 +194,8 @@ def latest(r: dict) -> tuple[str, datetime]:
 
 
 def _details(r: dict) -> str:
-    media = " + ".join(x for x in (f"{r['images']} image(s)" if r["images"] else "", f"{r['videos']} video(s)" if r["videos"] else "") if x)
+    made = " + ".join(x for x in (f"{r['images']} image(s)" if r["images"] else "", f"{r['videos']} video(s)" if r["videos"] else "") if x)
+    media = ": ".join(x for x in (FORMATS.get(r.get("post_format") or "", ""), made) if x)
     text = r["seo_title"] or (r["instruction"] or "")[:200]
     return text + (f"\n{r['description'][:400]}" if r["description"] else "") + (f"\n[{media}]" if media else "")
 
@@ -277,7 +281,7 @@ def post_sheets(conn, d1: date, d2: date, aid: int | None = None, **filters) -> 
 ACTIONS = {"job_created": "Post started", "job_deleted": "Post deleted", "job_submitted": "Post sent for approval",
            "job_approved": "Post approved", "job_rejected": "Post rejected", "job_posted": "Post sent to the platforms",
            "job_edited": "Post edited", "job_scheduled": "Post scheduled", "job_unscheduled": "Schedule removed",
-           "draft_ready": "Draft ready", "media_selected": "Picture or video chosen", "viral_applied": "Viral version used",
+           "reel_from_pictures": "Reel made from pictures", "draft_ready": "Draft ready", "media_selected": "Picture or video chosen", "viral_applied": "Viral version used",
            "viral_search": "Viral ideas searched", "business_updated": "Business changed", "report_downloaded": "Report downloaded",
            "daily_limits_updated": "Daily limits changed", "user_login": "User signed in", "admin_login": "Admin signed in",
            "superadmin_login": "Super Admin signed in", "login_failed": "Sign-in failed"}
@@ -285,7 +289,8 @@ ACTIONS = {"job_created": "Post started", "job_deleted": "Post deleted", "job_su
 
 def action_label(action: str, detail: dict | None) -> str:
     d = detail or {}
-    if action == "business_updated" and d.get("business_type") and d.get("old_type") != d["business_type"]:
+    if action == "business_updated" and d.get("business_type") and \
+            (d.get("old_type"), d.get("old_type_name") or "") != (d["business_type"], d.get("type_name") or ""):
         return "Business type changed"
     return ACTIONS.get(action, action.replace("_", " ").capitalize())
 
@@ -298,8 +303,10 @@ def action_details(detail: dict | None, job_id: int | None, business_name: str |
     if business_name and not d.get("name"):
         bits.append(f"Business: {business_name}")
     new, old = d.pop("business_type", None), d.pop("old_type", None)
+    own, own_old = d.pop("type_name", None), d.pop("old_type_name", None)
     if new:
-        bits.append(f"Type: {business.label(old)} to {business.label(new)}" if old and old != new else f"Type: {business.label(new)}")
+        was, now = business.label(old, own_old) if old else "", business.label(new, own)
+        bits.append(f"Type: {was} to {now}" if was and was != now else f"Type: {now}")
     for k, v in d.items():
         bits.append(f"{k.replace('_', ' ').capitalize()}: {', '.join(str(x) for x in v) if isinstance(v, list) else v}")
     return " | ".join(bits)[:1000]
@@ -338,20 +345,20 @@ def user_sheets(conn, aid: int | None) -> list[tuple]:
     today = business._bounds(business.today_local())[0]
     users = conn.execute("""
         SELECT a.superadminid, u.adminid, a.adminfullname, u.userid, u.userfullname, u.useremail, u.userphonenumber,
-               b.name AS business, b.business_type, u.plan, u.status, u.restrict_generate, u.content_strikes, u.created_at, u.last_active_at,
+               b.name AS business, b.business_type, b.type_name, u.plan, u.status, u.restrict_generate, u.content_strikes, u.created_at, u.last_active_at,
                (SELECT COUNT(*) FROM platform_connections c WHERE c.user_id=u.userid) AS accounts,
                (SELECT COUNT(*) FROM content_jobs j WHERE j.owner_id=u.userid) AS posts,
                (SELECT COUNT(*) FROM content_jobs j WHERE j.owner_id=u.userid AND j.status='published') AS published,
                (SELECT COUNT(*) FROM content_jobs j WHERE j.owner_id=u.userid AND j.first_publish_at >= %(t)s) AS today
         FROM users u LEFT JOIN admins a ON a.adminid=u.adminid LEFT JOIN admin_businesses b ON b.id=u.business_id
         WHERE %(a)s::bigint IS NULL OR u.adminid=%(a)s ORDER BY u.adminid NULLS LAST, u.userid""", {**p, "t": today}).fetchall()
-    biz = conn.execute("""SELECT b.admin_id, a.adminfullname, b.id, b.name, b.business_type, b.user_limit, b.status,
+    biz = conn.execute("""SELECT b.admin_id, a.adminfullname, b.id, b.name, b.business_type, b.type_name, b.user_limit, b.status,
         (SELECT COUNT(*) FROM users u WHERE u.business_id=b.id) AS users FROM admin_businesses b JOIN admins a ON a.adminid=b.admin_id
         WHERE %(a)s::bigint IS NULL OR b.admin_id=%(a)s ORDER BY b.admin_id, b.id""", p).fetchall()
     n = lambda s: sum(1 for u in users if u["status"] == s)
     types: dict[str, int] = {}
     for u in users:
-        t = business.label(u["business_type"]) if u["business_type"] else "No business"
+        t = business.label(u["business_type"], u["type_name"]) if u["business_type"] else "No business"
         types[t] = types.get(t, 0) + 1
     summary = [["Made on", loc(datetime.now(timezone.utc))], ["All users", len(users)], ["Active", n("active")], ["Waiting", n("pending")],
                ["Suspended", n("suspended")], ["Inactive", n("inactive")],
@@ -372,11 +379,11 @@ def user_sheets(conn, aid: int | None) -> list[tuple]:
                    "Plan", "Status", "Content tab", "Content warnings", "Connected accounts", "All posts", "Published posts",
                    "Posted today", "Created", "Last active"],
          [[u["superadminid"], u["adminid"], u["adminfullname"], u["userid"], u["userfullname"], u["useremail"], u["userphonenumber"],
-           u["business"], business.label(u["business_type"]) if u["business_type"] else "", u["plan"], u["status"].title(),
+           u["business"], business.label(u["business_type"], u["type_name"]) if u["business_type"] else "", u["plan"], u["status"].title(),
            "Frozen" if u["restrict_generate"] else "Open", u["content_strikes"], u["accounts"], u["posts"], u["published"], u["today"],
            loc(u["created_at"]), loc(u["last_active_at"])] for u in users]),
         ("Businesses", ["Admin ID", "Admin name", "Business ID", "Business name", "Business type", "Users", "User limit", "Status"],
-         [[b["admin_id"], b["adminfullname"], b["id"], b["name"], business.label(b["business_type"]), b["users"], b["user_limit"],
+         [[b["admin_id"], b["adminfullname"], b["id"], b["name"], business.label(b["business_type"], b["type_name"]), b["users"], b["user_limit"],
            b["status"].title()] for b in biz])]
     return sheets
 

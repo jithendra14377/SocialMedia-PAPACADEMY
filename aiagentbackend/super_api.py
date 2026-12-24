@@ -20,6 +20,7 @@ from settings_mail import email_welcome
 class BusinessItem(BaseModel):
     name: str
     business_type: str = "other"
+    type_name: str = ""              # the real business type, needed with "other"
     user_limit: int = 5
 
 
@@ -217,14 +218,14 @@ def build_router(pool, current_user, audit, notify, check_password, email_re) ->
                 f"(SELECT COUNT(*) FROM admin_tab_access x WHERE x.admin_id=a.adminid AND {OPEN_TABS}) AS tabs, "
                 "(SELECT COUNT(*) FROM users u WHERE u.adminid=a.adminid AND u.status='active') AS active_users, "
                 "(SELECT MAX(l.created_at) FROM audit_log l WHERE l.admin_id=a.adminid) AS last_action_at, "
-                "(SELECT COALESCE(json_agg(json_build_object('id', b.id, 'name', b.name, 'type', b.business_type, "
+                "(SELECT COALESCE(json_agg(json_build_object('id', b.id, 'name', b.name, 'type', b.business_type, 'type_name', b.type_name, "
                 " 'user_limit', b.user_limit, 'status', b.status, "
                 " 'users', (SELECT COUNT(*) FROM users x WHERE x.business_id=b.id)) ORDER BY b.id), '[]'::json) "
                 " FROM admin_businesses b WHERE b.admin_id=a.adminid) AS businesses "
                 "FROM admins a LEFT JOIN superadmins s ON s.superadminid=a.superadminid "
                 f"WHERE {' AND '.join(where)} ORDER BY a.created_at DESC", p).fetchall()
         for x in rows:
-            x["businesses"] = [{**b, "label": business.label(b["type"])} for b in (x["businesses"] or [])]
+            x["businesses"] = [{**b, "label": business.label(b["type"], b["type_name"])} for b in (x["businesses"] or [])]
         return [{**dict(x), "role": "admin", "company": x["business_type"],
                  "created_at": x["created_at"].isoformat(), "last_login_at": _iso(x["last_login_at"]),
                  "last_action_at": _iso(x["last_action_at"])} for x in rows]
@@ -235,7 +236,7 @@ def build_router(pool, current_user, audit, notify, check_password, email_re) ->
         text = (body.business_type or body.company).strip()[:150]
         items = list(body.businesses)
         if not items and text:   # an older page sent one business type as text
-            items = [BusinessItem(name=text, business_type=business.guess_type(text), user_limit=5)]
+            items = [BusinessItem(name=text, business_type=business.guess_type(text), type_name=text, user_limit=5)]
         if not (2 <= len(name) <= 100):
             raise HTTPException(400, "Name must be 2 to 100 characters.")
         if not email_re.match(email) or len(email) > 255:

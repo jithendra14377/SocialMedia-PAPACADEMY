@@ -3,10 +3,12 @@ import { useEffect, useState } from "react";
 import { createPortal } from "react-dom";
 import { Building2, CircleCheck, ShieldAlert, X } from "lucide-react";
 import { api, BUSINESS_EVENT, type BusinessBlock } from "@/lib/api";
+import { BusinessTypeField, typeOk } from "@/components/BusinessTypeField";
 const PLATFORM: Record<string, string> = { instagram: "Instagram", facebook: "Facebook", youtube: "YouTube", linkedin: "LinkedIn", x: "X (Twitter)", tiktok: "TikTok" };
 export function BusinessPermission() {
   const [d, setD] = useState<BusinessBlock | null>(null);
   const [type, setType] = useState("other");
+  const [own, setOwn] = useState("");
   const [name, setName] = useState("");
   const [reason, setReason] = useState("");
   const [busy, setBusy] = useState(false);
@@ -15,7 +17,7 @@ export function BusinessPermission() {
   useEffect(() => {
     const open = (e: Event) => {
       const x = (e as CustomEvent<BusinessBlock>).detail;
-      setD(x); setType(x.detected_type ?? "other"); setName(""); setReason(""); setSent(""); setErr("");
+      setD(x); setType(x.detected_type ?? "other"); setOwn(""); setName(""); setReason(""); setSent(""); setErr("");
     };
     window.addEventListener(BUSINESS_EVENT, open);
     return () => window.removeEventListener(BUSINESS_EVENT, open);
@@ -38,7 +40,7 @@ export function BusinessPermission() {
     try {
       const r = await api<{ already?: boolean }>("/business-requests", {
         method: "POST",
-        body: JSON.stringify({ kind, business_type: type, business_name: name, platform: d.platform, reason, excerpt: d.excerpt }),
+        body: JSON.stringify({ kind, business_type: type, type_name: own, business_name: name, platform: d.platform, reason, excerpt: d.excerpt }),
       });
       setSent(r.already ? "You already asked for this. The Super Admin will answer soon." :
         "Your request was sent to the Super Admin. You will get a notification when it is approved or rejected.");
@@ -89,11 +91,9 @@ export function BusinessPermission() {
           <div className="mt-4 space-y-3">
             {kind !== "unrestrict" && (
               <div className="grid gap-3 sm:grid-cols-2">
-                <label className="block text-xs text-violet-200/80">Business type you need
-                  <select value={type} onChange={(e) => setType(e.target.value)} className="sf-input mt-1 h-10 w-full">
-                    {d.types.map((t) => <option key={t.key} value={t.key}>{t.label}</option>)}
-                  </select>
-                </label>
+                <div className="block text-xs text-violet-200/80">Business type you need
+                  <div className="mt-1"><BusinessTypeField type={type} own={own} types={d.types} onChange={(t, o) => { setType(t); setOwn(o); }} /></div>
+                </div>
                 <label className="block text-xs text-violet-200/80">Business name <span className="text-violet-200/50">(optional)</span>
                   <input value={name} onChange={(e) => setName(e.target.value)} maxLength={80} placeholder="Name of that business" className="sf-input mt-1 h-10 w-full" />
                 </label>
@@ -110,7 +110,7 @@ export function BusinessPermission() {
         <div className="mt-5 flex justify-end gap-2">
           <button type="button" onClick={() => setD(null)} className="rounded-xl border border-violet-400/40 px-4 py-2 text-sm hover:bg-white/10">{sent || !d.can_request ? "OK" : "Cancel"}</button>
           {!sent && d.can_request && (
-            <button type="button" onClick={send} disabled={busy} className="sf-btn px-5 py-2 text-sm">{busy ? "Sending…" : kind === "unrestrict" ? "Ask to switch it on" : "Ask Super Admin"}</button>
+            <button type="button" onClick={send} disabled={busy || (kind !== "unrestrict" && !typeOk(type, own))} className="sf-btn px-5 py-2 text-sm">{busy ? "Sending…" : kind === "unrestrict" ? "Ask to switch it on" : "Ask Super Admin"}</button>
           )}
         </div>
       </div>

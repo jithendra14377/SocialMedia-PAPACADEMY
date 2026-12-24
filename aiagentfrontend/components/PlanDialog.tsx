@@ -3,9 +3,11 @@
 import { useState } from "react";
 import { CalendarDays, Plus } from "lucide-react";
 import { api } from "@/lib/api";
+import type { PostType } from "@/lib/postTypes";
 import { newPostForm, type Kit } from "./ContentExtras";
 import { Dialog } from "./Dialog";
 import { MediaPlan, type Plan } from "./MediaPlan";
+import { PostTypePicker } from "./PostTypePicker";
 
 export const PLACES = [["all", "All my accounts"], ["instagram", "Instagram"], ["facebook", "Facebook"], ["youtube", "YouTube"], ["linkedin", "LinkedIn"], ["x", "X (Twitter)"], ["tiktok", "TikTok"]] as const;
 const pad = (n: number) => String(n).padStart(2, "0");
@@ -28,7 +30,7 @@ export function PlanDialog({ day, posts, kit, first, onClose, onDone }: {
   const [time, setTime] = useState(goodTime(day));
   const [place, setPlace] = useState("all");
   const [prompt, setPrompt] = useState("");
-  const [format, setFormat] = useState("post");
+  const [format, setFormat] = useState<PostType | "">("");
   const [plan, setPlan] = useState<Plan | null>(null);
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState("");
@@ -69,13 +71,9 @@ export function PlanDialog({ day, posts, kit, first, onClose, onDone }: {
       ) : (
         <>
           <label className="block text-xs text-violet-200/80">What should the post be about?
-            <textarea autoFocus value={prompt} onChange={(e) => setPrompt(e.target.value)} rows={3} maxLength={4000} placeholder="Example: three images about our weekend offer" className="sf-input mt-1 w-full" />
+            <textarea autoFocus value={prompt} onChange={(e) => setPrompt(e.target.value)} rows={3} maxLength={4000} placeholder="Example: our weekend offer on villas" className="sf-input mt-1 w-full" />
           </label>
-          <label className="mt-3 block text-xs text-violet-200/80">When the words do not say, make a
-            <select value={format} onChange={(e) => setFormat(e.target.value)} className="sf-input mt-1 h-10 w-full">
-              {[["post", "Post"], ["image", "Image"], ["video", "Video"], ["reel", "Reel/Short"], ["carousel", "Carousel"]].map(([k, l]) => <option key={k} value={k}>{l}</option>)}
-            </select>
-          </label>
+          <div className="mt-3"><PostTypePicker value={format} onChange={setFormat} /></div>
           <MediaPlan prompt={prompt} format={format} plan={plan} onPlan={setPlan} />
         </>
       )}
@@ -89,7 +87,7 @@ export function PlanDialog({ day, posts, kit, first, onClose, onDone }: {
       {err && <p role="alert" className="mt-3 rounded-lg bg-red-500/15 px-3 py-2 text-sm text-red-300">{err}</p>}
       <div className="mt-5 flex justify-end gap-2">
         <button type="button" onClick={onClose} className="rounded-xl border border-violet-400/40 px-4 py-2 text-sm hover:bg-white/10">Cancel</button>
-        <button type="button" onClick={save} disabled={busy || (mode === "old" ? !id : prompt.trim().length < 5)} className="sf-btn flex items-center gap-2 px-5 py-2 text-sm">
+        <button type="button" onClick={save} disabled={busy || (mode === "old" ? !id : !format || prompt.trim().length < 5)} className="sf-btn flex items-center gap-2 px-5 py-2 text-sm">
           {mode === "old" ? <CalendarDays className="h-4 w-4" /> : <Plus className="h-4 w-4" />} {busy ? "Saving…" : mode === "old" ? "Schedule this post" : "Make and schedule"}
         </button>
       </div>

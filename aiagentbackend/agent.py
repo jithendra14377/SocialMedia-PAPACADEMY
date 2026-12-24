@@ -5,9 +5,10 @@ How a job runs:
   2. Work out the MEDIA PLAN in code from the user's own words (media.parse_media_request):
      "2 images, 10 sec video" -> exactly 2 images and a 10 second video. The AI cannot change it.
   3. The text model (Gemini, Groq, ...) writes the SEO title, description, hashtags, captions and the
-     image and video scene descriptions. It does NOT make pictures or video.
+     image descriptions and the video script with its scenes. It does NOT make pictures or video.
   4. Our code makes the images and the AI video with the models picked in Advanced options
-     (Cloudflare first for pictures, Agnes AI for real video), then submits.
+     (Agnes AI first, Cloudflare as the backup for pictures). A video is filmed scene by scene and edited
+     with voice-over, words on screen and music (director.py), then the post is submitted.
 """
 import base64, html as htmllib, ipaddress, json, math, os, re, socket, time
 import urllib.error, urllib.request
@@ -20,7 +21,9 @@ from openai import (APIConnectionError, APITimeoutError, AuthenticationError, Ba
 from PIL import Image
 from psycopg.types.json import Jsonb
 
+import director
 import media
+import studio_tools
 from content_types import CONTENT_TYPES
 
 STORAGE_DIR = Path(__file__).parent / "storage"
@@ -34,7 +37,7 @@ Understand the request first (silently, before your first tool call):
 - What is the subject? Use its real name from the request, the link or the attachment (for example the exact course name, product name, shop name or place).
 - Who is it for, and what should they do (buy, enrol, visit, book, watch, learn)?
 - Which facts were given: features, what students will learn, duration, price, offer, date, place, language? Use ONLY these. Never invent prices, dates, discounts, ratings, statistics or names.
-- The MEDIA PLAN in the user message was decided by the system from the user's words. Follow it exactly: the number of image prompts, the number of video shots and the video length cannot be changed by you.
+- The MEDIA PLAN in the user message was decided by the system from the user's words. Follow it exactly: the number of image prompts, the number of video scenes and the video length cannot be changed by you.
 
 Rules:
 - The user's request is the ONLY source of the topic. Never switch topic.
@@ -59,7 +62,7 @@ Captions (one per platform):
 If the user gave a link (course page, shop, booking page), put that exact link in the facebook, linkedin, x and youtube captions.
 
 Show the situation the user describes (most important):
-- If the request describes a situation or action (for example "a cheetah hunting a deer", "students celebrating results", "rain falling on a tea estate"), EVERY image and EVERY video shot must show THAT situation happening, not a generic picture of the subject.
+- If the request describes a situation or action (for example "a cheetah hunting a deer", "students celebrating results", "rain falling on a tea estate"), EVERY image and EVERY video scene must show THAT situation happening, not a generic picture of the subject.
 - Tell it as a short story in order: the setting, the build-up, the main moment, the ending. Example for "a cheetah hunting a deer": 1 a cheetah crouching low in golden savanna grass watching a grazing deer, 2 the cheetah sprinting at full speed with dust flying, 3 the deer leaping away as the cheetah closes in, 4 the cheetah resting in the grass at sunset.
 - Keep the user's exact subjects, place, time of day and mood. If they say "in the rain", "at night" or "in Hyderabad", every prompt says so.
 - This is a social media post, not a film: tasteful, no blood, gore or injury, the climax shown through speed, tension and motion.
@@ -72,9 +75,16 @@ Image prompts (create_media image_prompts):
 - NEVER ask for written text, letters, numbers, logos or brand names inside the image. NEVER depict real, recognisable people.
 - Each image also gets a caption of at most 8 words.
 
-Video shots (create_media video_shots):
-- Exactly the number in the MEDIA PLAN. Each shot is ONE continuous moving scene (its length is in the MEDIA PLAN); together they tell ONE story in order, with the same people, product and place. A shot longer than 6 seconds describes what happens at the start, in the middle and at the end, without cutting to something unrelated.
-- 30 to 70 words each: the same main subject, what MOVES (people walking, steam rising, camera slowly pushing in, product rotating), the camera movement, the setting and the lighting.
+Video (create_media scenes and look): work like a film director and editor. First write the script, then turn it into scenes.
+- scenes: exactly the number in the MEDIA PLAN. Together they tell ONE story in order: scene 1 catches the eye at once (the problem, a surprise or the best moment), the middle scenes show it happening, the last scene shows the result and what to do next. One scene only: it does all of this in one moving shot.
+- If the user wrote a script, scenes, dialogue or steps, follow them exactly in that order and use the user's own words. Do not add new ideas and do not leave out a scene. When there are more parts than scenes, put neighbouring parts together.
+- Every scene has three parts:
+  shot: what the camera sees, in English. ONE moving action that can be filmed in a few seconds.
+  text: the words on screen, at most 6 words, in the language of the request. Only facts the user gave. Leave empty when the MEDIA PLAN says no words on screen.
+  say: the spoken line of this scene, in the language of the request, like a real presenter talking to one person. Leave empty when the MEDIA PLAN says no voice-over. All lines together must stay under the word limit in the MEDIA PLAN and read as one flowing text. Write numbers, prices and phone numbers the way they are spoken. No emojis, no hashtags.
+- look: one English sentence that fixes the main person (age, clothes, hair), the product or place, the time of day and the colours. It is added to every scene, so the person and the place stay the same.
+- Change the camera between scenes: wide view, close-up, over the shoulder, moving with the person.
+- Each shot has 30 to 70 words: the same main subject, what MOVES (people walking, steam rising, camera slowly pushing in, product rotating), the camera movement, the setting and the lighting.
 - No written text, logos or recognisable real people. Keep it tasteful: no blood or gore.
 
 Sound (create_media sound), only when the MEDIA PLAN says sound: yes:
@@ -119,18 +129,20 @@ TOOLS = [
     ),
     fn(
         "create_media",
-        "Make the post's images and video. Give EXACTLY the number of image_prompts and video_shots the MEDIA PLAN asks for "
+        "Make the post's images and video. Give EXACTLY the number of image_prompts and scenes the MEDIA PLAN asks for "
         "(an empty list when it asks for none). The system makes them with the image and video models.",
         {
             "type": "object",
-            "required": ["image_prompts", "video_shots"],
+            "required": ["image_prompts", "scenes"],
             "properties": {
                 "image_prompts": {
                     "type": "array",
                     "items": {"type": "object", "required": ["prompt", "caption"],
                               "properties": {"prompt": {"type": "string"}, "caption": {"type": "string"}}},
                 },
-                "video_shots": {"type": "array", "items": {"type": "string"}},
+                "look": {"type": "string"},
+                "scenes": {"type": "array", "items": {"type": "object", "required": ["shot"], "properties": {
+                    "shot": {"type": "string"}, "text": {"type": "string"}, "say": {"type": "string"}}}},
                 "sound": {"type": "object", "properties": {"music": {"type": "string"},
                                                             "effects": {"type": "string"},
                                                             "keywords": {"type": "string"},
@@ -448,7 +460,9 @@ def tool_create_media(pool, job_id, a):
     have_images, have_videos, _, video_tries = counts(pool, job_id)
 
     prompts = [p for p in (a.get("image_prompts") or []) if isinstance(p, dict) and str(p.get("prompt", "")).strip()]
-    shots = [str(s).strip() for s in (a.get("video_shots") or []) if str(s).strip()]
+    raw_scenes = a.get("scenes") if isinstance(a.get("scenes"), list) else []
+    shots = [str(s.get("shot") or "").strip() if isinstance(s, dict) else str(s).strip() for s in raw_scenes or (a.get("video_shots") or [])]
+    shots = [s for s in shots if s]
     if not prompts and isinstance(a.get("image_prompts"), list):
         prompts = [{"prompt": str(p), "caption": ""} for p in a["image_prompts"] if isinstance(p, str) and p.strip()]
 
@@ -499,24 +513,37 @@ def tool_create_media(pool, job_id, a):
             seconds = int(plan.get("seconds") or media.default_seconds())
             if not shots:
                 shots = [p["prompt"] for p in prompts] or [job.get("seo_title") or job["instruction"][:300]]
-            step_id = log_step(pool, job_id, "generate_video", {"shots": [s[:400] for s in shots], "seconds": seconds,
+            scenes = director.clean_scenes(raw_scenes, shots, a.get("look"))
+            if plan.get("style") != "single" and len(scenes) > plan.get("video_shots_needed", 1):     # never film more than was planned
+                scenes = scenes[:max(1, int(plan.get("video_shots_needed", 1)))]
+            for k in range(len(scenes), int(plan.get("video_shots_needed", 1))):      # the brain wrote too few
+                scenes.append({"shot": scenes[k % len(scenes)]["shot"] + " Shown from a different camera angle.", "text": "", "say": ""})
+            if not plan.get("captions", True):
+                scenes = [{**s, "text": ""} for s in scenes]
+            script = " ".join(s["say"] for s in scenes if s["say"]) if plan.get("sound") and plan.get("voice") else ""
+            step_id = log_step(pool, job_id, "generate_video", {"scenes": [{**s, "shot": s["shot"][:400]} for s in scenes], "seconds": seconds,
                                                                  "model": video_choice})
             with pool.connection() as conn:
                 imgs = conn.execute("SELECT storage_path FROM assets WHERE job_id=%s AND kind='image' ORDER BY id",
                                     (job_id,)).fetchall()
             caps = [str(p.get("caption", ""))[:60] for p in prompts]
             # our own music goes under the video, so the video itself must not come with other music
-            quiet = " Only the natural sound of the scene, no music, no voice-over." if plan.get("sound") and plan.get("music", True) else ""
+            quiet = " Only the natural sound of the scene, no music, no speech." if plan.get("sound") and (plan.get("music", True) or script) else ""
+            voice_file, voice_error = None, ""
+            if script:
+                (STORAGE_DIR / f"job_{job_id}").mkdir(parents=True, exist_ok=True)
+                voice_file, voice_error = _safe(studio_tools.make_voice, script, STORAGE_DIR / f"job_{job_id}")
             try:
                 path, model_id, n_clips, length = media.make_video(
-                    [s[:900] + style + quiet for s in shots], seconds, aspect, video_choice, STORAGE_DIR / f"job_{job_id}",
+                    [s["shot"] + style + quiet for s in scenes], seconds, aspect, video_choice, STORAGE_DIR / f"job_{job_id}",
                     image_paths=[STORAGE_DIR / r["storage_path"] for r in imgs], captions=caps,
-                    keep_sound=bool(plan.get("sound")))
+                    keep_sound=bool(plan.get("sound")), scenes=scenes, lens=director.scene_lengths(scenes, seconds), refs=refs,
+                    subtitles=bool(plan.get("captions", True)), extra=style + quiet)
                 aid = add_asset(pool, job_id, "video", path, model_id)
                 label = media.VIDEO_BY_ID[model_id]["label"]
                 finish_step(pool, step_id, {"ok": True, "asset_id": aid, "seconds": length, "model": model_id, "clips": n_clips,
                                             "summary": f"{length:g} second video made with {label}"
-                                                       + (f" from {n_clips} AI clips" if model_id != "slideshow" else "")})
+                                                       + (f", {len(scenes)} scenes filmed and edited together" if model_id != "slideshow" and len(scenes) > 1 else "")})
                 video_note = f"{length:g} s video made"
                 own_sound = bool(media.VIDEO_BY_ID[model_id].get("audio")) and media.has_sound(path)
                 if plan.get("sound"):
@@ -525,13 +552,15 @@ def tool_create_media(pool, job_id, a):
                     music = (str(snd.get("music") or "").strip() or kw) if plan.get("music", True) else ""
                     # a video that came with natural sound needs no extra effect
                     effects = str(snd.get("effects") or "").strip() if plan.get("effects", True) and not own_sound else ""
-                if plan.get("sound") and (music or effects):
-                    sid = log_step(pool, job_id, "add_sound", {"music": music[:100], "effects": effects[:100]})
+                if plan.get("sound") and (music or effects or voice_file):
+                    sid = log_step(pool, job_id, "add_sound", {"music": music[:100], "effects": effects[:100], "voice": script[:600]})
                     try:
                         credit = media.add_audio(path, music, effects, length, track=str(plan.get("track") or "") if music else "",
                                                  content_type=job.get("content_type") or "",
                                                  topic=f"{job.get('seo_title') or ''} {(job.get('user_prompt') or job['instruction'])[:300]}",
-                                                 keep_own=own_sound)
+                                                 keep_own=own_sound, voice_file=voice_file)
+                        if voice_error:
+                            credit += f" (no voice-over: {voice_error})"
                         finish_step(pool, sid, {"ok": True, "summary": "Sound added · " + credit})
                         video_note += " with sound"
                     except Exception as e:
@@ -540,6 +569,9 @@ def tool_create_media(pool, job_id, a):
                 print(f"[agent] job {job_id} video failed: {e}")
                 finish_step(pool, step_id, {"error": media.say(e)[:500]})
                 video_note = "failed: " + str(e)[:200]
+            finally:
+                if voice_file:
+                    voice_file.unlink(missing_ok=True)
 
     have_images, have_videos, _, _ = counts(pool, job_id)
     if have_images == 0 and have_videos == 0:
@@ -706,14 +738,25 @@ def run_agent(pool, job_id):
         need_prompts = max(0, plan["images"] - have_images)
         chain = media.video_chain(plan["video_model"])
         clip = chain[0]["clip"] if chain else 5
-        need_shots = 0 if not plan["video"] else max(1, min(9, math.ceil(plan["seconds"] / max(3, min(clip, plan["seconds"])))))
+        if not plan["video"]:
+            need_shots = 0
+        elif plan["style"] == "single":      # one moving take, or as few takes as the model needs for the length
+            need_shots = max(1, min(9, math.ceil(plan["seconds"] / max(3, min(clip, plan["seconds"])))))
+        else:
+            need_shots = director.scene_count(plan["seconds"])
+        if plan["voice"] and not studio_tools.voice_ready():
+            plan["voice"] = False
         if plan["video"] and chain and chain[0]["provider"] == "slideshow":
             need_shots = max(2, min(6, math.ceil(plan["seconds"] / 4)))   # one scene picture per shot
         plan["image_prompts_needed"], plan["video_shots_needed"] = need_prompts, need_shots
         bits = [f"{plan['images']} image{'s' if plan['images'] != 1 else ''}"]
         bits.append(f"{plan['seconds']} second video" if plan["video"] else "no video")
         if plan["video"]:
-            bits.append("with sound" if plan["sound"] and media.sound_ready() else "no sound")
+            if need_shots > 1:
+                bits.append(f"{need_shots} scenes")
+            bits.append(("with voice-over and sound" if plan["voice"] else "with sound") if plan["sound"] and media.sound_ready() else "no sound")
+            if plan["captions"]:
+                bits.append("words on screen")
             if plan["sound"] and not media.sound_ready():
                 plan["sound"] = False
         bits.append(f"shape {plan['aspect_ratio']}")
@@ -730,12 +773,16 @@ def run_agent(pool, job_id):
 
         media_plan = (f"MEDIA PLAN (decided by the system from the user's words, follow it exactly):\n"
                       f"- image_prompts: exactly {need_prompts}\n"
-                      f"- video_shots: exactly {need_shots}" + (f" (about {math.ceil(plan['seconds'] / need_shots)} seconds each, ONE {plan['seconds']} second video in total)"
+                      f"- scenes: exactly {need_shots}" + (f" (about {math.ceil(plan['seconds'] / need_shots)} seconds each, ONE {plan['seconds']} second video in total)"
                                                                 if need_shots else " (no video)") + "\n"
                       f"- shape: {plan['aspect_ratio']}\n"
                       f"- sound: {sound_line(plan)}")
+        if need_shots:
+            media_plan += (f"\n- voice-over: {'yes, all say lines together at most ' + str(director.max_words(plan['seconds'])) + ' words' if plan['voice'] else 'no, leave every say empty'}"
+                           f"\n- words on screen: {'yes' if plan['captions'] else 'no, leave every text empty'}"
+                           + ("\n- post type: " + media.FORMATS[fmt] if fmt in media.FORMATS else ""))
         scene = re.sub(r"https?://\S+", "", prompt).strip()
-        media_plan += ("\n\nSCENE TO SHOW (the user's own words; every image and video shot must show this situation):\n"
+        media_plan += ("\n\nSCENE TO SHOW (the user's own words; every image and video scene must show this situation):\n"
                        + scene[:600])
 
         # 3. The brain writes, our tools make the media

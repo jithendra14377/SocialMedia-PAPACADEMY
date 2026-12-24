@@ -10,8 +10,10 @@ import { newPostForm, type Kit } from "@/components/ContentExtras";
 import { ContentFrozen, useMyBusiness } from "@/components/ContentFrozen";
 import { Credits, useCredits } from "@/components/Credits";
 import { MediaChooser, type Asset } from "@/components/MediaChooser";
+import { PostTypePicker } from "@/components/PostTypePicker";
 import { SendDialog } from "@/components/SendDialog";
 import { api } from "@/lib/api";
+import type { PostType } from "@/lib/postTypes";
 
 type Status = "idle" | "running" | "done" | "failed" | "waiting" | "off";
 type Step = { id: number; tool_name: string; status: "running" | "done" | "failed"; output: { error?: string; summary?: string } | null };
@@ -19,8 +21,8 @@ type Job = {
   id: number; status: string; seo_title: string | null; description: string | null; hashtags: string[]; steps: Step[]; assets: Asset[];
   selected_asset_ids: number[]; gen_state: string | null; waiting_before: number; scheduled_at: string | null;
 };
-type Setup = { topic: string; images: number; video: boolean; seconds: number; date: string; place: string; model: string };
-const FIRST: Setup = { topic: "", images: 1, video: false, seconds: 10, date: "", place: "all", model: "auto" };
+type Setup = { topic: string; images: number; video: boolean; seconds: number; date: string; place: string; model: string; kind: PostType | "" };
+const FIRST: Setup = { topic: "", images: 1, video: false, seconds: 10, date: "", place: "all", model: "auto", kind: "" };
 
 const ICONS = { input: FileText, content: Cpu, images: ImageIcon, video: Film, caption: Hash, approval: UserCheck, date: CalendarClock, publish: Send };
 type Id = keyof typeof ICONS;
@@ -120,11 +122,13 @@ export default function WorkflowPage() {
   async function run() {
     if (set.topic.trim().length < 5) { setSelected("input"); setMsg({ ok: false, text: "Write your idea first." }); return; }
     if (!set.images && !set.video) { setSelected("images"); setMsg({ ok: false, text: "Switch on pictures or the video." }); return; }
+    const kind = set.video ? (set.images ? "post" : set.kind) : set.images > 1 ? "carousel" : "image";
+    if (!kind) { setSelected("video"); setMsg({ ok: false, text: "Choose Reel, YouTube Short or Video." }); return; }
     const when = set.date ? new Date(set.date) : null;
     if (when && when.getTime() < Date.now() + 60_000) { setSelected("date"); setMsg({ ok: false, text: "Choose a time in the future." }); return; }
     setBusy(true); setMsg(null); setJob(null); setJobId(null);
     try {
-      const fd = newPostForm(set.topic, "post", kit, when?.toISOString());
+      const fd = newPostForm(set.topic, kind, kit, when?.toISOString());
       fd.append("model", set.model);
       fd.append("options", JSON.stringify({ images: set.images, video: set.video, seconds: set.seconds, aspect: "", sound: true, edited: true }));
       const { id } = await api<{ id: number }>("/jobs", { method: "POST", body: fd });
@@ -200,11 +204,13 @@ export default function WorkflowPage() {
               <select value={set.model} onChange={(e) => change({ model: e.target.value })} className="sf-input mt-1 h-10 w-full"><option value="auto">Auto (best)</option>{models.map((m) => <option key={m.id} value={m.id}>{m.label}</option>)}</select>
             </label>
           )}
-          {selected === "images" && <label className="block text-xs text-violet-200/80">Number of pictures (0 switches them off)<input type="number" min={0} max={10} value={set.images} onChange={(e) => change({ images: Math.max(0, Math.min(10, Number(e.target.value))) })} className="sf-input mt-1 h-10 w-full" /></label>}
+          {selected === "images" && <label className="block text-xs text-violet-200/80">Number of pictures (0 switches them off)<input type="number" min={0} max={5} value={set.images} onChange={(e) => change({ images: Math.max(0, Math.min(5, Number(e.target.value))) })} className="sf-input mt-1 h-10 w-full" /></label>}
           {selected === "video" && (
             <>
               <label className="flex items-center justify-between text-sm">Make a video<input type="checkbox" checked={set.video} onChange={(e) => change({ video: e.target.checked })} className="h-5 w-5 accent-cyan-400" /></label>
-              {set.video && <label className="block text-xs text-violet-200/80">Seconds<input type="number" min={4} max={60} value={set.seconds} onChange={(e) => change({ seconds: Number(e.target.value) })} onBlur={() => change({ seconds: Math.max(4, Math.min(60, set.seconds || 10)) })} className="sf-input mt-1 h-10 w-full" /></label>}
+              {set.video && <label className="block text-xs text-violet-200/80">Seconds<input type="number" min={4} max={45} value={set.seconds} onChange={(e) => change({ seconds: Number(e.target.value) })} onBlur={() => change({ seconds: Math.max(4, Math.min(45, set.seconds || 10)) })} className="sf-input mt-1 h-10 w-full" /></label>}
+              {set.video && !set.images && <PostTypePicker label="This video is a" only={["reel", "short", "video"]} value={set.kind} onChange={(kind) => change({ kind })} />}
+              {set.video && set.images > 0 && <p className="text-xs text-violet-200/80">Pictures are on too, so the post is &quot;Images and video&quot;. For a Reel or a Short, set the pictures to 0.</p>}
               {videoNote && <p className="text-sm text-amber-200">{videoNote}</p>}
             </>
           )}
