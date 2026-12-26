@@ -45,7 +45,7 @@ const MARK: Record<Status, [typeof Clock | null, string, string]> = {
   idle: [null, "", "Ready"], running: [Loader2, "animate-spin text-cyan-300", "Working"], done: [CheckCircle2, "text-emerald-400", "Done"],
   failed: [XCircle, "text-red-400", "Failed"], waiting: [Clock, "text-amber-300", "Waiting"], off: [MinusCircle, "text-slate-400", "Off"],
 };
-const SAY: Record<string, string> = { read_inputs: "Read your idea", plan_content: "Understood the request", write_copy: "Wrote the text", generate_image: "Made a picture", generate_video: "Made the video", add_sound: "Added sound", submit_for_approval: "Saved the draft", agent_error: "The agent had a problem" };
+const SAY: Record<string, string> = { read_inputs: "Read your idea", watch_viral: "Watched the viral post", plan_content: "Understood the request", write_copy: "Wrote the text", generate_image: "Made a picture", generate_video: "Made the video", add_sound: "Added sound", submit_for_approval: "Saved the draft", agent_error: "The agent had a problem" };
 
 function StepNode({ id, data, selected }: NodeProps) {
   const d = data as unknown as { label: string; status?: Status; note?: string };

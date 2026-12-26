@@ -10,7 +10,7 @@ type Filters = {
 };
 type Row = {
   id: number; code: string; admin_id: number | null; admin: string | null; user_id: number; user: string; business: string | null; type: string; platforms: string;
-  title: string; publishing: string; approval: string; reason: string; created_at: string; submitted_at: string | null; posted_at: string | null; latest: string; latest_at: string;
+  superadmin_id: number | null; created: string; posted: string; links: string; advice: string; title: string; publishing: string; approval: string; reason: string; created_at: string; submitted_at: string | null; posted_at: string | null; latest: string; latest_at: string;
 };
 type Res = { day: string; to: string; total: number; file: string; rows: Row[]; counts: Record<string, number> };
 const time = (iso: string | null) => (iso ? new Date(iso).toLocaleString("en-GB", { timeZone: "Asia/Kolkata", hour12: false }).replace(",", "").replaceAll("/", "-") : "");
@@ -73,18 +73,19 @@ export function ReportCenter() {
           {!d.rows.length ? <Empty text="No posts for this day and these filters." /> : (
             <div className="max-h-[520px] overflow-auto rounded-xl border border-violet-400/25">
               <table className="sf-table w-full text-sm">
-                <thead><tr className="text-left">{["Post", ...(f.admins.length ? ["Admin"] : []), "User", "Business", "Platform", "Content", "Date and time", "Publishing", "Approval", "Latest action"].map((h) => <th key={h} className="whitespace-nowrap px-3 py-2">{h}</th>)}</tr></thead>
+                <thead><tr className="text-left">{["Post ID", "Super Admin ID", ...(f.admins.length ? ["Admin"] : []), "User", "Business", "What was created", "Approval", "Posted?", "Platforms and time", "Failure reason", "Latest action"].map((h) => <th key={h} className="whitespace-nowrap px-3 py-2">{h}</th>)}</tr></thead>
                 <tbody>{d.rows.map((r) => (
                   <tr key={r.id}>
-                    <td className="whitespace-nowrap px-3 py-2">{r.code}</td>
+                    <td className="whitespace-nowrap px-3 py-2 font-semibold">{r.code}</td>
+                    <td className="px-3 py-2">{r.superadmin_id ?? "none"}</td>
                     {f.admins.length > 0 && <td className="px-3 py-2">{r.admin ?? "No admin"}<div className="text-xs text-violet-200/60">ID {r.admin_id ?? "none"}</div></td>}
                     <td className="px-3 py-2">{r.user}<div className="text-xs text-violet-200/60">ID {r.user_id}</div></td>
                     <td className="px-3 py-2">{r.business ?? ""}<div className="text-xs text-violet-200/60">{r.type}</div></td>
-                    <td className="px-3 py-2">{r.platforms}</td>
-                    <td className="max-w-72 px-3 py-2">{r.title}{r.reason && <div className="text-xs text-red-300">{r.reason}</div>}</td>
-                    <td className="whitespace-nowrap px-3 py-2">{time(r.posted_at ?? r.submitted_at ?? r.created_at)}</td>
-                    <td className="px-3 py-2"><Badge tone={/fail/i.test(r.publishing) ? "red" : /^(posted|published)/i.test(r.publishing) ? "green" : "amber"}>{r.publishing}</Badge></td>
+                    <td className="min-w-56 max-w-72 px-3 py-2"><b>{r.created}</b><div className="text-xs text-violet-200/80">{r.title}</div><div className="text-xs text-violet-200/60">{time(r.created_at)}</div></td>
                     <td className="px-3 py-2"><Badge tone={/reject/i.test(r.approval) ? "red" : /approved/i.test(r.approval) ? "green" : "amber"}>{r.approval}</Badge></td>
+                    <td className="whitespace-nowrap px-3 py-2"><Badge tone={/^(failed|not made|no, deleted)/i.test(r.posted) ? "red" : /^yes/i.test(r.posted) ? "green" : "amber"}>{r.posted}</Badge></td>
+                    <td className="px-3 py-2">{r.platforms}{r.posted_at && <div className="whitespace-nowrap text-xs text-violet-200/60">{time(r.posted_at)}</div>}{r.links && <div className="max-w-56 break-all text-xs text-violet-200/60">{r.links}</div>}</td>
+                    <td className="min-w-56 max-w-80 px-3 py-2">{r.reason ? <><span className="text-red-300">{r.reason}</span>{r.advice && <div className="text-xs text-violet-200/80">{r.advice}</div>}</> : <span className="text-violet-200/50">None</span>}</td>
                     <td className="whitespace-nowrap px-3 py-2">{r.latest}<div className="text-xs text-violet-200/60">{time(r.latest_at)}</div></td>
                   </tr>))}</tbody>
               </table>

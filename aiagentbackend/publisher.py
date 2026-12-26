@@ -3,16 +3,19 @@
 - A connection made the old way (typing a name) is mode='test': simulated while PUBLISH_MODE=dry_run,
   refused when PUBLISH_MODE=live (so test accounts can never pretend to be real)."""
 import os
+import re
 from datetime import datetime, timezone
 from pathlib import Path
 
+import httpx
 from psycopg.types.json import Jsonb
 
+import fit_media
 import media_store
 from agent import PLATFORMS
 from brands import refresh_auto, targets
 from social_adapters import ADAPTERS, Post, Skip
-from social_oauth import access_token
+from social_oauth import access_token, public_base
 
 STORAGE_DIR = Path(__file__).resolve().parent / "storage"
 NAMES = {"instagram": "Instagram", "facebook": "Facebook", "youtube": "YouTube",
@@ -111,14 +114,59 @@ def _save_result(conn, job_id, key, p, acct, status, ext, err):
          now if status in ("posted", "simulated") else None, now))
 
 
+# Errors after which nothing went out and that pass by themselves: worker.py tries these accounts again after 10 and 20 minutes
+TRY_AGAIN = re.compile(r"HTTP 429|rate.?limit|request limit|too many requests|too many calls|ConnectError|ConnectTimeout|name resolution|getaddrinfo|"
+                       r"temporarily unavailable|is still processing", re.I)
+
+
+def checks(conn, job_id: int) -> list[dict]:
+    """What will happen on every account, looked at BEFORE the post goes out: [{platform, account, ok, text}].
+    ok False = it would fail, the text says what to do. Shown to the user before sending and to the admin before approving."""
+    job = conn.execute("SELECT id, owner_id, seo_title, description, hashtags, copy_by_platform, post_format, scheduled_platform FROM content_jobs WHERE id=%s", (job_id,)).fetchone()
+    t = targets(conn, job_id)
+    if t["needs_choice"]:
+        return [{"platform": "", "account": "", "ok": False, "text": "Choose the business this post is for."}]
+    images, video = _media(conn, job_id)
+    out, only = [], job["scheduled_platform"] if job["scheduled_platform"] in PLATFORMS else None
+    now = datetime.now(timezone.utc)
+    for a in t["accounts"]:
+        p = a["platform"]
+        if only and p != only:
+            continue
+        pics, clip = for_platform(p, images, video)
+        bad, good = "", ""
+        if a["mode"] != "live":
+            bad = "" if publish_mode() == "dry_run" else "This account is connected in test mode only. Open Integrations, Disconnect, then Connect."
+            good = "Test mode: nothing goes live."
+        elif p not in ADAPTERS:
+            bad = f"Real posting to {NAMES[p]} is not available."
+        elif a["expires_at"] and a["expires_at"] <= now and not a["refresh_enc"]:
+            bad = "The sign-in ended. Open Integrations, Disconnect, then Connect again."
+        elif p == "instagram" and not public_base().startswith("https://"):
+            bad = "PUBLIC_BASE_URL in .env must be your public https address, because Instagram downloads the picture from there. Tell the owner of the app."
+        elif p in ("instagram", "youtube") and not pics and not clip:
+            bad = f"{NAMES[p]} needs a picture or a video."
+        elif clip and fit_media.video_problem(clip[1], p):
+            bad = fit_media.video_problem(clip[1], p)
+        else:
+            bad = _too_many(conn, a) or ""
+        if not bad and not good:
+            what = "the video" if clip else f"a carousel of {min(len(pics), 10)} pictures" if len(pics) > 1 and p in ("instagram", "facebook", "linkedin") else \
+                f"{min(len(pics), 4)} pictures" if len(pics) > 1 and p == "x" else "a slideshow Short from the pictures" if pics and p == "youtube" else "the picture" if pics else "the text"
+            length = len(Post(job=job, account_id="", token="").caption(p))
+            good = f"Ready: {what} and a caption of {length} characters."
+        out.append({"platform": p, "account": a["account_name"], "ok": not bad, "text": bad or good})
+    return out or [{"platform": "", "account": "", "ok": False, "text": "No social media account is connected for this business. Open Integrations and connect one."}]
+
+
 STOPPED = "The backend stopped while posting here. Look at the account first, then press Post now if the post is not there."
 
 
-def _publish(pool, job_id):
+def _publish(pool, job_id, only_busy=False):
     mode, code = publish_mode(), post_code(job_id)
     with pool.connection() as conn:
         job = conn.execute(
-            "SELECT id, owner_id, status, seo_title, description, hashtags, copy_by_platform, brand_ids, scheduled_platform "
+            "SELECT id, owner_id, status, seo_title, description, hashtags, copy_by_platform, post_format, brand_ids, scheduled_platform "
             "FROM content_jobs WHERE id=%s", (job_id,)).fetchone()
         if not job or job["status"] not in ("approved", "partly_failed"):
             return  # only approved content is ever posted
@@ -145,6 +193,9 @@ def _publish(pool, job_id):
         rows = conn.execute("SELECT platform, target FROM platform_posts WHERE job_id=%s AND status='posted'",
                             (job_id,)).fetchall()
         done = {r["target"] for r in rows}
+        # An automatic second try is only for accounts where the platform was busy. The others keep their reason and wait for the user
+        lost = {r["target"]: r for r in conn.execute("SELECT target, platform, account_name, error FROM platform_posts WHERE job_id=%s AND status='failed'", (job_id,)).fetchall()
+                if only_busy and not TRY_AGAIN.search(r["error"] or "")}
         done_old = {r["platform"] for r in rows if r["target"] == ""}  # posted before this update (one per platform)
         images, video = _media(conn, job_id)
         conn.execute("UPDATE content_jobs SET status='publishing', updated_at=NOW() WHERE id=%s", (job_id,))
@@ -156,7 +207,7 @@ def _publish(pool, job_id):
             results[f"none:{p}"] = (p, None, "skipped", None, "Not connected")
     for acct in accounts:
         p, key = acct["platform"], f"acc:{acct['id']}"
-        if key in done or acct["platform"] in done_old:
+        if key in done or key in lost or acct["platform"] in done_old:
             continue  # "Post now" after a partial failure never posts twice to the same account
         try:
             if acct["mode"] == "live":
@@ -164,6 +215,10 @@ def _publish(pool, job_id):
                 if not adapter:
                     raise RuntimeError(f"Real posting to {NAMES[p]} is not available.")
                 pics, clip = for_platform(p, images, video)
+                pics, clip = fit_media.pictures(pics, p), fit_media.video(clip) if clip else None
+                wrong = fit_media.video_problem(clip[1], p) if clip else ""
+                if wrong:
+                    raise RuntimeError(wrong)
                 post = Post(job=job, account_id=acct["external_id"], token=access_token(pool, acct),
                             images=pics, video=clip)
                 with pool.connection() as conn:
@@ -182,13 +237,14 @@ def _publish(pool, job_id):
             results[key] = (p, acct, "skipped", None, str(e)[:300])
         except Exception as e:
             print(f"[publisher] job {job_id} {p} {acct['account_name']}: {e!r}")
-            results[key] = (p, acct, "failed", None, str(e)[:300])
+            text = str(e) or type(e).__name__
+            results[key] = (p, acct, "failed", None, (text if len(text) > 12 and not isinstance(e, httpx.TransportError) else f"{NAMES[p]} could not be reached ({type(e).__name__}).")[:300])
         with pool.connection() as conn:   # saved at once: a crash later can never lead to posting twice
             _save_result(conn, job_id, key, *results[key])
 
     ok = [_label(r[1]) for r in results.values() if r[2] in ("posted", "simulated")]
     ok_n = len(ok) + len(done) + len(done_old)
-    bad = [_label(r[1]) for r in results.values() if r[2] == "failed"]
+    bad = [_label(r[1]) for r in results.values() if r[2] == "failed"] + [f"{NAMES[r['platform']]} {r['account_name'] or ''}".strip() for r in lost.values()]
     not_conn = [NAMES[r[0]] for r in results.values() if r[1] is None]
     other_skips = [r[4] for r in results.values() if r[2] == "skipped" and r[1] is not None]
     final = "partly_failed" if bad else ("published" if ok_n else "approved")
@@ -229,13 +285,13 @@ def _publish(pool, job_id):
                       job["owner_id"]))
         notify(conn, "user", job["owner_id"], "posted", "pending", job_id, text)
     # No email here: the user gets one email the next morning with every post of the day (worker.py)
-    return {"ok": ok_n, "bad": len(bad), "errors": [r[4] or "" for r in results.values() if r[2] == "failed"]}
+    return {"ok": ok_n, "bad": len(bad), "again": any(r[2] == "failed" and TRY_AGAIN.search(r[4] or "") for r in results.values())}
 
 
-def publish_job(pool, job_id) -> dict:
+def publish_job(pool, job_id, only_busy=False) -> dict:
     """Called by the queue in worker.py. Returns how many accounts worked and failed."""
     try:
-        return _publish(pool, job_id) or {"ok": 0, "bad": 0, "errors": []}
+        return _publish(pool, job_id, only_busy) or {"ok": 0, "bad": 0, "again": False}
     except Exception as e:
         print(f"[publisher] job {job_id} crashed: {e!r}")
         with pool.connection() as conn:
@@ -243,4 +299,4 @@ def publish_job(pool, job_id) -> dict:
             conn.execute("UPDATE content_jobs SET status=%s, first_publish_at=CASE WHEN %s THEN COALESCE(first_publish_at, NOW()) "
                          "ELSE first_publish_at END, updated_at=NOW() WHERE id=%s AND status='publishing'",
                          ("partly_failed" if tried else "approved", bool(tried), job_id))
-    return {"ok": 0, "bad": 0, "errors": []}
+    return {"ok": 0, "bad": 0, "again": False}

@@ -5,6 +5,7 @@ import { api } from "@/lib/api";
 import { isPostType, type PostType } from "@/lib/postTypes";
 import { Dialog } from "./Dialog";
 import { MediaChooser, chosenAssets, type Asset } from "./MediaChooser";
+import { ReadyCheck } from "./ReadyCheck";
 import { SendAs, readyType } from "./SendAs";
 
 export function SendDialog({ jobId, onClose, onSent }: { jobId: number; onClose: () => void; onSent: () => void }) {
@@ -46,6 +47,7 @@ export function SendDialog({ jobId, onClose, onSent }: { jobId: number; onClose:
           <h3 className="mb-2 font-semibold">{job.seo_title ?? "Untitled"}</h3>
           <MediaChooser assets={job.assets} selected={ids} locked={false} busy={busy} onChange={choose} />
           <div className="mt-3"><SendAs jobId={jobId} chosen={chosen} value={type} onChange={setType} onReel={reload} /></div>
+          <ReadyCheck jobId={jobId} again={`${ids.join()}|${busy}`} />
           <p className="mt-3 whitespace-pre-wrap text-sm text-violet-100/85">{job.description}</p>
         </>
       )}

@@ -82,10 +82,10 @@ export default function PlansPage() {
  
       {b && (
         <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
-          <Kpi icon={Users} label="Active Subscriptions" value={num(b.kpi.active)} delta={b.kpi.active_delta} spark={b.series.subscriptions} />
-          <Kpi icon={TrendingUp} label="Monthly Recurring Revenue" value={money(b.kpi.mrr)} color={PAP.gold} sub={<span className="text-xs text-violet-200/65">From active subscriptions</span>} />
-          <Kpi icon={IndianRupee} label="Revenue (30 days)" value={money(b.kpi.revenue)} delta={b.kpi.revenue_delta} spark={b.series.revenue} color={PAP.green} />
-          <Kpi icon={Ban} label="Cancelled / Expired (30 days)" value={num(b.kpi.ended)} delta={b.kpi.ended_delta} invert color={PAP.red} />
+          <Kpi icon={Users} label="Active Subscriptions" onClick={() => { setStatus("active"); setPage(1); }} value={num(b.kpi.active)} delta={b.kpi.active_delta} spark={b.series.subscriptions} />
+          <Kpi icon={TrendingUp} label="Monthly Recurring Revenue" href="/admin/reports" value={money(b.kpi.mrr)} color={PAP.gold} sub={<span className="text-xs text-violet-200/65">From active subscriptions</span>} />
+          <Kpi icon={IndianRupee} label="Revenue (30 days)" href="/admin/reports" value={money(b.kpi.revenue)} delta={b.kpi.revenue_delta} spark={b.series.revenue} color={PAP.green} />
+          <Kpi icon={Ban} label="Cancelled / Expired (30 days)" onClick={() => { setStatus("cancelled"); setPage(1); }} value={num(b.kpi.ended)} delta={b.kpi.ended_delta} invert color={PAP.red} />
         </div>
       )}
  

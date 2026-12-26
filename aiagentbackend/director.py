@@ -16,6 +16,7 @@ import re
 import subprocess
 from concurrent.futures import ThreadPoolExecutor
 
+import clear_look
 import clip_check
 import media
 import real_look
@@ -81,6 +82,8 @@ def scene_lengths(scenes: list[dict], seconds: float) -> list[float]:
 # ---------------- the clips ----------------
 def _groups(lens, longest):
     """For models that make several scenes in one request: consecutive scenes that fit into one clip."""
+    if sum(lens) <= longest:              # one clip needs no cross-fade
+        return [list(range(len(lens)))]
     out, now = [], []
     for i, x in enumerate(lens):
         if now and sum(lens[j] for j in now) + x + CROSS > longest:
@@ -133,6 +136,7 @@ def make_clips(m, make, scenes, lens, aspect, folder, refs=(), extra="", log=pri
         prompt, length, shot, ids = jobs[k]
         still = first if k == 0 or not first else media.opening(m, shot, aspect, refs, before=first)
         error, kept = None, None
+        again = m["provider"] != "ltx"           # its free time a day is short, so a finished clip is kept
         for attempt in range(2):
             try:
                 log(f"[director] {m['id']} scene {k + 1} of {len(jobs)}: {shot[:70]}")
@@ -141,9 +145,14 @@ def make_clips(m, make, scenes, lens, aspect, folder, refs=(), extra="", log=pri
                     raise media.MediaError("the clip came back empty")
                 path = folder / f"scene_{k + 1}{'' if attempt == 0 else '_again'}.mp4"
                 path.write_bytes(raw)
-                if attempt == 0 and run_control.left() > AGAIN and clip_check.only_zooms(path):
+                if again and attempt == 0 and run_control.left() > AGAIN and clip_check.only_zooms(path):
                     media.note(f"{m['id']} scene {k + 1}: only a zoom over one picture, filmed again")
                     kept, still, prompt = (path, length, ids), "", MOVE + prompt
+                    continue
+                bad = clear_look.video_flaws(path) if again and attempt == 0 and run_control.left() > AGAIN else []
+                if bad:
+                    media.note(f"{m['id']} scene {k + 1}: {', '.join(bad)}, filmed again")
+                    kept, prompt = (path, length, ids), prompt + " " + clear_look.hint(bad)
                     continue
                 return path, length, ids
             except media.KeyProblem:
@@ -227,14 +236,16 @@ def edit(clips, scenes, lens, seconds, aspect, out, captions=True, own_sound=Tru
     scale = seconds / sum(c[1] for c in clips)             # more than 1 only when a scene was left out
     takes = [c[1] * scale for c in clips]
     cross = min(CROSS if real_look.DRAWN.get() else 0.1, min(takes) / 3) if n > 1 else 0       # filmed reels cut hard
-    cmd, parts = [media.ffmpeg_path(), "-y", "-hide_banner"], []
+    cmd, parts, light = [media.ffmpeg_path(), "-y", "-hide_banner"], [], {}
     for i, (path, _, _, start, have, (zoom, x, y)) in enumerate(clips):
         cmd += [*(["-ss", f"{start:.3f}"] if start else []), "-i", str(path.resolve())]
         need = takes[i] + (cross if i < n - 1 else 0)
         # a clip that is a little too short is slowed down a little; the last picture is held only for what is still missing
         slow = min(1.35, max(1.0, need / max(0.1, have)))
         closer = "" if zoom == 1 else f"scale={round(W * zoom / 2) * 2}:{round(H * zoom / 2) * 2},crop={W}:{H}:(iw-ow)*{x}:(ih-oh)*{y},"
-        parts.append(f"[{i}:v]setpts={slow:.4f}*(PTS-STARTPTS),scale={W}:{H}:force_original_aspect_ratio=increase,crop={W}:{H},{closer}fps=25,"
+        if path not in light:
+            light[path] = clear_look.video_filter(path)
+        parts.append(f"[{i}:v]setpts={slow:.4f}*(PTS-STARTPTS),scale={W}:{H}:force_original_aspect_ratio=increase:flags=lanczos,crop={W}:{H},{closer}{light[path]}{media.SHARPER},fps=25,"
                      f"setsar=1,format=yuv420p,tpad=stop_mode=clone:stop_duration=30,"
                      f"trim=0:{need:.3f},setpts=PTS-STARTPTS,settb=AVTB[v{i}]")
         sound = f"[{i}:a]atempo={1 / slow:.4f},aformat=sample_fmts=fltp:sample_rates=44100:channel_layouts=stereo,apad," if own_sound and media.has_sound(path) \
@@ -260,7 +271,7 @@ def edit(clips, scenes, lens, seconds, aspect, out, captions=True, own_sound=Tru
     parts.append(f"[{v}]{last}[vo]")
     try:
         media._run(cmd + ["-filter_complex", ";".join(parts), "-map", "[vo]", "-map", f"[{a}]", "-t", f"{seconds:.2f}", "-c:v", "libx264",
-                          "-preset", "veryfast", "-crf", "19", "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "160k", "-movflags", "+faststart",
+                          "-preset", "veryfast", "-crf", "18", "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "160k", "-movflags", "+faststart",
                           str(out)], timeout=900, cwd=str(out.parent))
     finally:
         ass.unlink(missing_ok=True)

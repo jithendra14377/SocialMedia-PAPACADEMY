@@ -26,10 +26,10 @@ import re
 from datetime import date, datetime, timedelta, timezone
 
 from fastapi import APIRouter, Depends, HTTPException, Response
-from openai import OpenAI
 from pydantic import BaseModel
 
 import accounts
+import brain
 from accounts import is_super
 from publisher import notify
 
@@ -163,6 +163,10 @@ CREATE INDEX IF NOT EXISTS viral_lessons_type_idx ON viral_lessons (content_type
 
 def add_columns() -> None:
     """Runs at every start, right after the database is open."""
+    with POOL.connection() as conn:      # the client's logo (post_logo.py); the same lines are in database/10_logo.sql
+        for table in ("admins", "admin_businesses"):
+            if not conn.execute("SELECT 1 FROM information_schema.columns WHERE table_name=%s AND column_name='logo_path'", (table,)).fetchone():
+                conn.execute(f"ALTER TABLE {table} ADD COLUMN IF NOT EXISTS logo_path TEXT NOT NULL DEFAULT ''")
     with POOL.connection() as conn:      # the same lines are in database/07 and 08; here an update needs no extra step
         for table, col in (("content_jobs", "gen_finished_at"), ("job_steps", "finished_at")):
             if not conn.execute("SELECT 1 FROM information_schema.columns WHERE table_name=%s AND column_name=%s", (table, col)).fetchone():
@@ -466,7 +470,7 @@ def _ask_llm(businesses: list[dict], text: str) -> dict | None:
     for b in awake_brains()[:2]:
         for m in b["models"][:2]:
             try:
-                c = OpenAI(api_key=b["key"], base_url=b["url"], timeout=10.0, max_retries=0)
+                c = brain.client(b, 10.0)
                 r = c.chat.completions.create(model=m, temperature=0, messages=[
                     {"role": "system", "content": system}, {"role": "user", "content": user}])
                 s = (r.choices[0].message.content or "").strip()
@@ -903,7 +907,7 @@ def build_router(pool, current_user, audit) -> APIRouter:
         rows = conn.execute(
             "SELECT b.*, (SELECT COUNT(*) FROM users u WHERE u.business_id=b.id) AS users FROM admin_businesses b "
             "WHERE b.admin_id=%s ORDER BY b.id", (aid,)).fetchall()
-        return [{**_biz(x), "users": x["users"], "seats_left": max(0, x["user_limit"] - x["users"]),
+        return [{**_biz(x), "users": x["users"], "seats_left": max(0, x["user_limit"] - x["users"]), "logo": x["logo_path"],
                  "created_at": x["created_at"].isoformat()} for x in rows]
 
     def requests_out(rows) -> list[dict]:
@@ -1058,6 +1062,7 @@ def build_router(pool, current_user, audit) -> APIRouter:
                 raise HTTPException(409, f"{b['name']} still has {n} user(s). Move them to another business first, "
                                          "or suspend the business instead.")
             conn.execute("DELETE FROM admin_businesses WHERE id=%s", (bid,))
+            conn.execute("DELETE FROM media_files WHERE job_id IS NULL AND starts_with(path, %s)", (f"brand/business_{bid}_",))      # its logo
             refresh_admin_label(conn, b["admin_id"])
             audit(conn, user["id"], "business_deleted", detail={"business_id": bid, "name": b["name"]})
         return {"ok": True}

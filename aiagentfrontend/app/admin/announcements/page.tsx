@@ -44,10 +44,10 @@ export default function AnnouncementsPage() {
         actions={<button type="button" onClick={() => setEdit("new")} className="sf-btn inline-flex h-10 items-center gap-2 px-4 text-sm"><Plus className="h-4 w-4" /> Create Announcement</button>} />
       <ErrorNote text={error} />
       <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3 2xl:grid-cols-6">
-        <Kpi icon={Megaphone} label="Total" value={num(c.all)} sub={<span className="text-xs text-violet-200/65">{num(d.kpi.this_month)} created this month</span>} />
-        <Kpi icon={Send} label="Published" value={num(c.published)} color={PAP.green} sub={<span className="text-xs text-violet-200/65">Live now</span>} />
-        <Kpi icon={CalendarClock} label="Scheduled" value={num(c.scheduled)} color={PAP.blue} sub={<span className="text-xs text-violet-200/65">Go out at their time</span>} />
-        <Kpi icon={FileEdit} label="Drafts" value={num(c.draft)} color={PAP.muted} sub={<span className="text-xs text-violet-200/65">{num(c.expired)} expired</span>} />
+        <Kpi icon={Megaphone} label="Total" onClick={() => { setTab("all"); setPage(1); }} value={num(c.all)} sub={<span className="text-xs text-violet-200/65">{num(d.kpi.this_month)} created this month</span>} />
+        <Kpi icon={Send} label="Published" onClick={() => { setTab("published"); setPage(1); }} value={num(c.published)} color={PAP.green} sub={<span className="text-xs text-violet-200/65">Live now</span>} />
+        <Kpi icon={CalendarClock} label="Scheduled" onClick={() => { setTab("scheduled"); setPage(1); }} value={num(c.scheduled)} color={PAP.blue} sub={<span className="text-xs text-violet-200/65">Go out at their time</span>} />
+        <Kpi icon={FileEdit} label="Drafts" onClick={() => { setTab("draft"); setPage(1); }} value={num(c.draft)} color={PAP.muted} sub={<span className="text-xs text-violet-200/65">{num(c.expired)} expired</span>} />
         <Kpi icon={Eye} label="Total Views" value={num(d.kpi.views)} color={PAP.gold} sub={<span className="text-xs text-violet-200/65">Times users saw a banner</span>} />
         <Kpi icon={Users} label="Users Reached" value={num(d.kpi.reach)} color={PAP.mint} sub={<span className="text-xs text-violet-200/65">Different users</span>} />
       </div>

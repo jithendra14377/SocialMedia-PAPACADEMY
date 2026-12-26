@@ -3,10 +3,10 @@ import json
 from datetime import timedelta
 
 from fastapi import APIRouter, Depends, HTTPException, Response
-from openai import OpenAI
 from psycopg.types.json import Jsonb
 from pydantic import BaseModel
 
+import brain
 import business
 import reports
 import xlsx
@@ -38,7 +38,7 @@ def ask_ideas(names: str, topic: str, count: int, day: str) -> list[dict]:
     for b in awake_brains()[:3]:
         for m in b["models"][:1]:
             try:
-                r = OpenAI(api_key=b["key"], base_url=b["url"], timeout=40.0, max_retries=0).chat.completions.create(
+                r = brain.client(b).chat.completions.create(
                     model=m, temperature=0.8, messages=[{"role": "system", "content": system}, {"role": "user", "content": text}])
                 s = (r.choices[0].message.content or "").strip()
                 d = json.loads(s[s.find("{"):s.rfind("}") + 1])

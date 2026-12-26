@@ -35,9 +35,9 @@ SYSTEM_DEFAULTS = {
                    "blocked_words": ["kill", "murder", "terror", "bomb", "nude", "porn", "sex", "drugs", "cocaine",
                                      "gun", "weapon", "hate", "racist", "suicide", "gamble", "casino", "scam"]},
     "audit": {"retention_days": 365},
-    # Daily limits (daily.py). -1 = no limit. Changed on Super Admin > Limits & Credits.
-    "daily": {"user_drafts": 8, "user_images": 15, "user_videos": 3, "user_submits": 5, "user_publishes": 5,
-              "team_images": 100, "team_videos": 15, "app_images": 1000, "app_videos": 100},
+    # Limits for a day, a week and a month (daily.py). Empty = automatic, from the models that are switched on and the budget in dollars a month (costs.py).
+    # plan_users / plan_admins: share the numbers as if this many people were there already. 0 = the people who are really there.
+    "limits": {}, "budget": 50, "plan_users": 0, "plan_admins": 0,
     # The order in which image and video services are tried for "Auto" (media.py). Empty = the built-in order.
     "media": {"image_order": [], "video_order": []},
 }

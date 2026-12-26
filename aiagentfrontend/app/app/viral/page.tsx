@@ -13,7 +13,6 @@ import { chosenAssets } from "@/components/MediaChooser";
 import { Ticking } from "@/components/MakingPost";
 import { ViralPlayer, playerUrl } from "@/components/ViralPlayer";
 import { ViralStudy, type Study } from "@/components/ViralStudy";
-import { StyleDialog, type Style } from "@/components/StyleDialog";
 import { api } from "@/lib/api";
 import { useQueryParam } from "@/lib/useQueryParam";
 
@@ -28,7 +27,7 @@ type Idea = {
 };
 type Research = {
   job_id: number; status: "none" | "running" | "ready" | "failed"; topic?: string | null; ideas: Idea[];
-  notes: Record<string, string>; chosen: string[]; study?: Study; styles?: Record<string, Style>; error?: string | null; elapsed?: number;
+  notes: Record<string, string>; chosen: string[]; study?: Study; error?: string | null; elapsed?: number;
 };
 type Job = {
   id: number; status: string; instruction: string; seo_title: string | null; description: string | null;
@@ -58,8 +57,7 @@ export default function ViralContent() {
   const [open, setOpen] = useState<string | null>(null);
   const [pplat, setPplat] = useState<Brand>("instagram");
   const [error, setError] = useState("");
-  const [busy, setBusy] = useState<"" | "text" | "all">("");
-  const [styleId, setStyleId] = useState("");       // the viral idea whose way of filming is used
+  const [busy, setBusy] = useState<"" | "text" | "all" | "style">("");
   const [drafts, setDrafts] = useState<JobItem[] | null>(null);
 
   // No post chosen yet: show the user's posts that can still be changed
@@ -119,8 +117,15 @@ export default function ViralContent() {
     } catch (e) { setError((e as Error).message); }
   }
 
-  const mergeStyles = useCallback((s: Record<string, Style>) => setRes((r) => (r ? { ...r, styles: { ...r.styles, ...s } } : r)), []);
-  const styleIdea = res?.ideas.find((i) => i.id === styleId);
+  // One click: a new post with its own posting ID starts at once, and the Content page shows how it is made
+  async function makeInStyle(ids: string[]) {
+    if (!jobId || busy) return;
+    setBusy("style"); setError("");
+    try {
+      const { id } = await api<{ id: number }>(`/viral/${jobId}/restyle`, { method: "POST", body: JSON.stringify({ ids }) });
+      router.push(`/app/content?job=${id}`);
+    } catch (e) { setError((e as Error).message); setBusy(""); window.scrollTo({ top: 0, behavior: "smooth" }); }
+  }
 
   const chosen = useMemo(() => (res?.ideas ?? []).filter((i) => picked.includes(i.id)), [res, picked]);
   const viralTags = useMemo(() => {
@@ -276,8 +281,8 @@ export default function ViralContent() {
                               {i.views > 0 && <span className="flex items-center gap-1 text-xs text-cyan-200"><Eye className="h-3.5 w-3.5" />{num(i.views)} views</span>}
                               {i.likes > 0 && <span className="flex items-center gap-1 text-xs text-pink-500"><Heart className="h-3.5 w-3.5" />{num(i.likes)}</span>}
                               {i.comments > 0 && <span className="flex items-center gap-1 text-xs text-violet-200/80"><MessageCircle className="h-3.5 w-3.5" />{num(i.comments)}</span>}
-                              <button type="button" onClick={() => setStyleId(i.id)} title="A new post about your subject, filmed the way this one is"
-                                className="ml-auto flex items-center gap-1 rounded-lg border border-cyan-300/60 bg-white/10 px-2.5 py-1 text-xs font-semibold hover:bg-white/15">
+                              <button type="button" onClick={() => makeInStyle([i.id])} disabled={!!busy} title="A new post about your subject, filmed the way this one is"
+                                className="ml-auto flex items-center gap-1 rounded-lg border border-cyan-300/60 bg-white/10 px-2.5 py-1 text-xs font-semibold hover:bg-white/15 disabled:opacity-50">
                                 <Clapperboard className="h-3.5 w-3.5" /> Make in this style
                               </button>
                               <button type="button" onClick={() => setOpen(open === i.id ? null : i.id)}
@@ -335,11 +340,11 @@ export default function ViralContent() {
                       {busy === "all" ? <Loader2 className="h-4 w-4 animate-spin" /> : <Sparkles className="h-4 w-4" />}
                       {busy === "all" ? "Starting…" : studying ? "Studying the posts…" : "Make a better version"}
                     </button>
-                    <button type="button" onClick={() => setStyleId(picked[0])} disabled={!!busy} className="sf-btn flex items-center gap-2 px-5 py-2 text-sm">
-                      <Clapperboard className="h-4 w-4" /> Make in this style
+                    <button type="button" onClick={() => makeInStyle(picked)} disabled={!!busy} className="sf-btn flex items-center gap-2 px-5 py-2 text-sm">
+                      {busy === "style" ? <Loader2 className="h-4 w-4 animate-spin" /> : <Clapperboard className="h-4 w-4" />} {busy === "style" ? "Starting your new post…" : "Make in this style"}
                     </button>
                   </div>
-                  <p className="mt-2 text-[11px] text-violet-200/60"><b>Make in this style</b> watches the {picked.length > 1 ? "first ticked" : "ticked"} post and films your subject in the same way. <b>Use for the text</b> rewrites the SEO title, description, keywords, hashtags and captions of this post. <b>Make a better version</b> makes a new post with new text, pictures, video and sound from what the agent learned. It uses today&apos;s credits, and this post stays as it is. Your subject and facts stay the same.</p>
+                  <p className="mt-2 text-[11px] text-violet-200/60"><b>Make in this style</b> makes a new post with its own posting ID at once: your subject, filmed the way of the {picked.length > 1 ? "first ticked" : "ticked"} post, with the SEO words, keywords and hashtags of the ticked ideas. <b>Use for the text</b> rewrites the SEO title, description, keywords, hashtags and captions of this post. <b>Make a better version</b> makes a new post from what the agent learned. New posts use today&apos;s credits.</p>
                 </div>
               )}
               {locked && <p className="mt-3 text-sm text-amber-300">This post is already approved or posted, so it can&apos;t be changed. Create a new post in Content.</p>}
@@ -396,10 +401,6 @@ export default function ViralContent() {
             {picked.length > 0 && <p className="mt-2 text-[11px] text-violet-200/60">The hashtags show the ticked viral ones first. Use for the text rewrites the caption too.</p>}
           </section>
         </div>
-      )}
-      {jobId && styleIdea && (
-        <StyleDialog key={styleId} jobId={jobId} idea={styleIdea} style={res?.styles?.[styleId] ?? {}} onStyles={mergeStyles}
-          onClose={() => setStyleId("")} onMade={(id) => router.push(`/app/content?job=${id}`)} />
       )}
     </div>
   );

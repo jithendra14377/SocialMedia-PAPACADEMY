@@ -4,6 +4,7 @@ import { useCallback, useEffect, useState } from "react";
 import { Film, Image as ImageIcon, Search } from "lucide-react";
 import { BrandLogo, type Brand } from "@/components/BrandLogo";
 import { BusinessTargets } from "@/components/BusinessTargets";
+import { ReadyCheck } from "@/components/ReadyCheck";
 import { chosenAssets } from "@/components/MediaChooser";
 import { api } from "@/lib/api";
 import { timeAgo } from "@/lib/format";
@@ -210,6 +211,7 @@ export default function ApprovalWorkflows() {
               </details>
  
               <BusinessTargets key={row.id} jobId={row.id} canEdit={row.status === "pending_approval"} onReady={setTargetsOk} />
+              <ReadyCheck jobId={row.id} again={`${row.status}|${targetsOk}`} />
  
               {row.status === "pending_approval" ? (
                 <div className="space-y-2 border-t border-violet-400/20 pt-3">

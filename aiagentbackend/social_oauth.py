@@ -6,6 +6,7 @@ import hashlib
 import hmac
 import io
 import os
+import re
 import secrets
 import time
 from datetime import datetime, timedelta, timezone
@@ -110,11 +111,12 @@ def _media_sig(asset_id: int, exp: int) -> str:
     return hmac.new(key, f"media:{asset_id}:{exp}".encode(), hashlib.sha256).hexdigest()[:40]
  
  
-def public_media_url(asset_id: int, minutes: int = 60) -> str:
+def public_media_url(asset_id: int, path=None, minutes: int = 60) -> str:
+    """path: the file that goes out. When fit_media.py made a copy that Instagram accepts, the link leads to that copy."""
     if not public_base():
         raise RuntimeError("PUBLIC_BASE_URL is missing in .env. Instagram must download the media from a public https address.")
     exp = int(time.time()) + minutes * 60
-    return f"{public_base()}/api/public/media/{asset_id}?e={exp}&s={_media_sig(asset_id, exp)}"
+    return f"{public_base()}/api/public/media/{asset_id}?e={exp}&s={_media_sig(asset_id, exp)}" + ("&f=1" if path is not None and path.parent.name == "fitted" else "")
  
  
 # ---------------- small HTTP helper that turns platform errors into readable text ----------------
@@ -137,10 +139,36 @@ def platform_error(r: httpx.Response) -> str:
     return f"HTTP {r.status_code}: {str(j)[:200]}"
  
  
+class Busy(RuntimeError):
+    """The platform had a hiccup: the same request may work in a moment."""
+
+
+_HICCUP = re.compile(r"unexpected error|please (?:re)?try|try again|temporar|unknown error|internal error|backend ?error|service unavailable|timeout", re.I)
+
+
 def check(r: httpx.Response) -> httpx.Response:
     if r.status_code >= 400:
-        raise RuntimeError(platform_error(r))
+        text = platform_error(r)
+        try:
+            err = r.json().get("error")
+            soft = isinstance(err, dict) and err.get("is_transient")
+        except (ValueError, AttributeError):
+            soft = False
+        if r.status_code in (429, 500, 502, 503, 504) or soft or (r.status_code < 500 and _HICCUP.search(text)):
+            raise Busy(text if text.startswith("HTTP") else f"HTTP {r.status_code}: {text}")
+        raise RuntimeError(text)
     return r
+
+
+def again(call, tries: int = 3):
+    """Runs a step that can be repeated without harm (preparing a file, asking for a state). Never used for the step that makes the post visible."""
+    for n in range(tries):
+        try:
+            return call()
+        except (Busy, httpx.TransportError):
+            if n == tries - 1:
+                raise
+            time.sleep(4 * (n + 1))
  
  
 # ---------------- per-platform sign-in ----------------
@@ -455,7 +483,7 @@ def build_router(pool, require_user, audit) -> APIRouter:
         return RedirectResponse(f"{back}?{urlencode(q)}", status_code=303)
  
     @r.get("/api/public/media/{asset_id}")
-    def public_media(asset_id: int, e: int = 0, s: str = ""):
+    def public_media(asset_id: int, e: int = 0, s: str = "", f: int = 0):
         """No login: Instagram's servers download the photo/video from here. The link is signed and expires."""
         if e < time.time() or not hmac.compare_digest(s, _media_sig(asset_id, e)):
             raise HTTPException(404, "Not found.")
@@ -466,6 +494,9 @@ def build_router(pool, require_user, audit) -> APIRouter:
         path = media_store.here(STORAGE_DIR / a["storage_path"])
         if not path:
             raise HTTPException(404, "Not found.")
+        copy = path.parent / "fitted" / (f"video_{path.stem}.mp4" if a["kind"] == "video" else f"instagram_{path.stem}.jpg")
+        if f and copy.is_file():
+            path = copy
         if a["kind"] == "video":
             return FileResponse(path, media_type="video/mp4")
         if path.suffix.lower() in (".jpg", ".jpeg"):

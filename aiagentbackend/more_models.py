@@ -1,7 +1,7 @@
 """More models that turn words into a picture or a video. Each service is switched on by its key in .env:
 
   FAL_KEY             fal.ai, paid for each picture or second. One key opens every fal.ai model below.
-  DASHSCOPE_API_KEY   Alibaba Cloud Model Studio, the makers of Wan. New accounts start with a free amount.
+  DASHSCOPE_API_KEY   Alibaba Cloud Model Studio, the makers of Wan: pictures and videos. New accounts in Singapore start with a free amount for 90 days.
                       DASHSCOPE_URL = your own workspace address, when Alibaba shows you one
   ZHIPU_API_KEY       Zhipu (open.bigmodel.cn): CogVideoX-Flash and CogView-3-Flash, free, simple quality
 
@@ -23,6 +23,10 @@ def _shape(aspect: str, four_five="3:4") -> str:
 
 # id, name on screen, note, path, shortest and longest clip in seconds, sound, several scenes in one request, what it wants to be asked
 FAL_VIDEOS = [
+    ("wan-2.2-fast", "Wan 2.2 Fast", "open model, by far the cheapest: about $0.025 for each clip of up to 5 s, a clip of its own for every scene, no sound of its own",
+     "fal-ai/wan/v2.2-5b/text-to-video/fast-wan", 2, 5, False, False,
+     lambda n, a: {"num_frames": min(121, n * 24 + 1), "frames_per_second": 24, "resolution": "720p", "aspect_ratio": "9:16" if a == "4:5" else a,
+                   "interpolator_model": "none", "num_interpolated_frames": 0, "video_quality": "high"}),
     ("muse-video-2", "Muse Video 2", "best rated for text to video, films a whole script of up to 30 s with its own cuts, about $0.08 a second",
      "meta/muse-video-2/text-to-video", 4, 30, True, True, lambda n, a: {"duration": n, "aspect_ratio": _shape(a)}),
     ("pixverse-v7", "PixVerse V7", "second best rated, up to 60 s with several shots, about $0.07 a second",
@@ -64,6 +68,8 @@ VIDEOS = [{"id": f"fal:{i}", "provider": "fal", "model": i, "path": path, "min":
 ]
 IMAGES = [{"id": f"fal:{i}", "provider": "fal", "model": i, "path": path, "paid": True, "ask": ask, "label": label, "note": f"fal.ai · {note}"}
           for i, label, note, path, ask in FAL_IMAGES] + [
+    {"id": "alibaba:wan-2.7-image", "provider": "alibaba", "model": "wan2.7-image", "label": "Wan 2.7 Image (Alibaba)",
+     "note": "Alibaba Cloud · a free amount for new accounts, sharp pictures, thinks about the words first"},
     {"id": "zhipu:cogview-3-flash", "provider": "zhipu", "model": "cogview-3-flash", "label": "CogView 3 Flash", "note": "Zhipu · free, simple quality"},
 ]
 KEYS = {"alibaba": "DASHSCOPE_API_KEY", "zhipu": "ZHIPU_API_KEY"}
@@ -106,6 +112,13 @@ def _wait(name, url, read):
     raise media.TooSlow(f"{who} took too long.")
 
 
+def _alibaba() -> str:
+    base = (media.env("DASHSCOPE_URL") or "https://dashscope-intl.aliyuncs.com").rstrip("/").removesuffix("/api/v1")
+    if not base.startswith("https://"):
+        raise media.KeyProblem("DASHSCOPE_URL in .env must start with https://")
+    return base
+
+
 def video(m, prompt, seconds, aspect, first=None):
     n = max(m["min"], min(m["clip"], int(math.ceil(seconds))))
     if m["provider"] == "fal":
@@ -113,9 +126,7 @@ def video(m, prompt, seconds, aspect, first=None):
         d = studio_tools._fal(m["path"], {"prompt": prompt, **m["ask"](n, aspect)})
         return studio_tools._https((d.get("video") or {}).get("url"))
     if m["provider"] == "alibaba":
-        base = (media.env("DASHSCOPE_URL") or "https://dashscope-intl.aliyuncs.com").rstrip("/").removesuffix("/api/v1")
-        if not base.startswith("https://"):
-            raise media.KeyProblem("DASHSCOPE_URL in .env must start with https://")
+        base = _alibaba()
         d = _call("alibaba", "POST", base + "/api/v1/services/aigc/video-generation/video-synthesis", headers={"X-DashScope-Async": "enable"},
                   json={"model": m["model"], "input": {"prompt": prompt[:5000]},
                         "parameters": {"resolution": "720P", "ratio": _shape(aspect), "duration": n, "prompt_extend": False, "watermark": False}})
@@ -143,5 +154,12 @@ def image(m, prompt, w, h):
     if m["provider"] == "fal":
         import studio_tools
         return media._image_from_json(studio_tools._fal(m["path"], {"prompt": prompt, "num_images": 1, **m["ask"](w, h)}, minutes=4))
+    if m["provider"] == "alibaba":
+        more = min(1.4, 2000 / math.sqrt(w * h))         # asked for larger and made smaller afterwards: that keeps fine detail sharp
+        d = _call("alibaba", "POST", _alibaba() + "/api/v1/services/aigc/multimodal-generation/generation",
+                  json={"model": m["model"], "input": {"messages": [{"role": "user", "content": [{"text": prompt[:5000]}]}]},
+                        "parameters": {"size": f"{round(w * more / 16) * 16}*{round(h * more / 16) * 16}", "n": 1, "watermark": False}})
+        parts = [c for x in (d.get("output") or {}).get("choices") or [] for c in (x.get("message") or {}).get("content") or [] if c.get("image")]
+        return media._image_from_json({"url": parts[0]["image"] if parts else ""})
     size = "1024x1024" if w == h else "1344x768" if w > h else "864x1152"
     return media._image_from_json(_call("zhipu", "POST", ZHIPU + "/images/generations", json={"model": m["model"], "prompt": prompt[:1000], "size": size}))

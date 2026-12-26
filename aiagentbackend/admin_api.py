@@ -1027,6 +1027,7 @@ def build_router(pool, require_super, audit, notify, notify_admins, check_passwo
             "SELECT model_choice, COUNT(*) AS n, MAX(created_at) AS last FROM content_jobs WHERE created_at >= %s GROUP BY 1", (t0,)).fetchall()}
         media_use = {x["provider"]: x for x in conn.execute(
             "SELECT provider, COUNT(*) AS n, MAX(created_at) AS last FROM assets WHERE created_at >= %s GROUP BY 1", (t0,)).fetchall()}
+        import brain
         from agent import provider_name
         out = []
         for b in limits.all_brains():
@@ -1035,7 +1036,7 @@ def build_router(pool, require_super, audit, notify, notify_admins, check_passwo
                 mid = f"{b['idx']}:{m}"
                 use = text_use.get(mid)
                 out.append({"id": mid, "name": m, "model": m, "provider": pname, "type": "text", "ready": True,
-                            "note": f"Text brain #{b['idx'] or 1} · writes titles, captions and scene prompts",
+                            "note": "Text brain · writes titles, captions, scripts and scene descriptions" + (" · can look at pictures" if brain.can_see(b, m) else ""),
                             "usage_30d": use["n"] if use else 0, "last_used": use["last"] if use else None})
         for kind, lst in (("image", media.IMAGE_MODELS), ("video", media.VIDEO_MODELS)):
             for m in lst:
@@ -1067,6 +1068,7 @@ def build_router(pool, require_super, audit, notify, notify_admins, check_passwo
                                 (t0, t0 - timedelta(days=30), t0)).fetchone()
             fail = conn.execute("SELECT COUNT(*) FILTER (WHERE status='failed') AS f, COUNT(*) AS t FROM job_steps WHERE created_at >= %s",
                                 (t0,)).fetchone()
+            est_cost = float(conn.execute("SELECT COALESCE(SUM(cost_usd),0) AS n FROM usage_ledger WHERE created_at >= %s", (t0,)).fetchone()["n"])
             durations = conn.execute(
                 "SELECT AVG(EXTRACT(EPOCH FROM (s2.created_at - s1.created_at))) AS secs FROM job_steps s1 "
                 "JOIN job_steps s2 ON s2.job_id=s1.job_id AND s2.step_no=s1.step_no+1 WHERE s1.created_at >= %s", (t0,)).fetchone()
@@ -1075,7 +1077,6 @@ def build_router(pool, require_super, audit, notify, notify_admins, check_passwo
             p = providers.setdefault(x["provider"], {"name": x["provider"], "models": 0, "ready": 0})
             p["models"] += 1
             p["ready"] += 1 if x["status"] == "active" else 0
-        est_cost = sum((x["usage_30d"] or 0) * (x["cost_per_1k"] or 0) / 1000 for x in items)
         return {"items": items, "providers": list(providers.values()), "can_change": is_super(user),
                 "kpi": {"total": len(items), "active": sum(1 for x in items if x["status"] == "active"),
                         "requests": prev["a"], "requests_delta": delta(prev["a"], prev["b"]),
@@ -1110,7 +1111,7 @@ def build_router(pool, require_super, audit, notify, notify_admins, check_passwo
     @r.post("/ai-models/test")
     def test_model(body: TestModelIn, user=Depends(require_super)):
         """Sends one tiny request to a text model and times it. A picture or video model makes one real test file in the background."""
-        from openai import OpenAI
+        import brain
         import service_check
         if service_check.model(body.model_id)[0]:
             only_super(user)                     # some of these cost the owner money
@@ -1119,14 +1120,12 @@ def build_router(pool, require_super, audit, notify, notify_admins, check_passwo
             except ValueError as e:
                 raise HTTPException(400, str(e))
         idx, _, model = body.model_id.partition(":")
-        brain = next((b for b in limits.all_brains() if str(b["idx"]) == idx and model in b["models"]), None)
-        if not brain:
+        b = next((b for b in limits.all_brains() if str(b["idx"]) == idx and model in b["models"]), None)
+        if not b:
             raise HTTPException(400, "This model cannot be tested.")
         t = time.perf_counter()
         try:
-            c = OpenAI(api_key=brain["key"], base_url=brain["url"], timeout=30, max_retries=0)
-            out = c.chat.completions.create(model=model, messages=[{"role": "user", "content": "Reply with the single word OK."}],
-                                            max_tokens=5)
+            out = brain.client(b, 30).chat.completions.create(model=model, messages=[{"role": "user", "content": "Reply with the single word OK."}])
             text = (out.choices[0].message.content or "").strip()[:40]
             return {"ok": True, "reply": text, "ms": round((time.perf_counter() - t) * 1000)}
         except Exception as e:

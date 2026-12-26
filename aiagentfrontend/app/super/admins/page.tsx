@@ -3,22 +3,23 @@
 // reset the password of, or delete any of them. The Admin ID is made by the database (1001, 1002 ...).
 // A new admin gets Admin Dashboard, Approval Workflows and User Management; other tabs are turned on in Permissions.
 import Link from "next/link";
-import { useState } from "react";
-import { Building2, KeyRound, Pencil, Plus, Search, Trash2, Users, X } from "lucide-react";
+import { Fragment, useState } from "react";
+import { Building2, ImagePlus, KeyRound, Pencil, Plus, Search, Trash2, Users, X } from "lucide-react";
 import {
   Avatar, Badge, Empty, ErrorNote, Field, Loading, Modal, Panel, Tabs, dateText, send, useApi, useFlash,
 } from "@/components/admin/kit";
 import { timeAgo } from "@/lib/format";
 import { useQueryParam } from "@/lib/useQueryParam";
+import { LOGO_NOTE, NewLogo, SavedLogo, uploadLogo } from "@/components/LogoField";
 import { BusinessTypeField, TYPE_ERROR, typeOk } from "@/components/BusinessTypeField";
 
 type Admin = {
-  id: number; name: string; email: string; business_type: string | null; phone: string | null;
+  id: number; name: string; email: string; business_type: string | null; phone: string | null; logo_path: string;
   is_active: boolean; created_at: string; last_login_at: string | null; last_action_at: string | null;
   created_by: string | null; users: number; active_users: number; tabs: number;
   businesses: Biz[];
 };
-type Biz = { id: number; name: string; type: string; type_name: string; label: string; user_limit: number; status: string; users: number };
+type Biz = { id: number; name: string; type: string; type_name: string; label: string; user_limit: number; status: string; users: number; logo: string };
 type Row = { name: string; business_type: string; type_name: string; user_limit: number };
 
 const NEW_ROW: Row = { name: "", business_type: "real_estate", type_name: "", user_limit: 5 };
@@ -39,6 +40,7 @@ export default function SuperAdmins() {
   const [form, setForm] = useState(EMPTY);
   const [rows0, setRows0] = useState<Row[]>([{ ...NEW_ROW }]);
   const [bizFor, setBizFor] = useState<Admin | null>(null);
+  const [logo, setLogo] = useState<File | null>(null);
   const [formError, setFormError] = useState("");
   const [saving, setSaving] = useState(false);
   const [editFor, setEditFor] = useState<Admin | null>(null);
@@ -50,7 +52,7 @@ export default function SuperAdmins() {
   const [delWord, setDelWord] = useState("");
 
   function openCreate() {
-    setCreating(true); setFormError(""); setForm(EMPTY); setRows0([{ ...NEW_ROW }]);
+    setCreating(true); setFormError(""); setForm(EMPTY); setLogo(null); setRows0([{ ...NEW_ROW }]);
   }
 
   async function create() {
@@ -72,7 +74,10 @@ export default function SuperAdmins() {
         ...form, email: form.email.trim().toLowerCase(),
         businesses: rows0.map((r) => ({ ...r, name: r.name.trim(), user_limit: Number(r.user_limit) || 0 })),
       });
-      flash.ok(`Admin ${form.name} created with Admin ID ${res.adminid}. A welcome email was sent to ${form.email.trim().toLowerCase()}.`);
+      let logoError = "";
+      if (logo) await uploadLogo("admins", res.adminid, logo).catch((e: Error) => { logoError = e.message; });
+      if (logoError) flash.fail(new Error(`Admin ${form.name} was created with Admin ID ${res.adminid}, but the logo was not saved: ${logoError} Open Edit and add it there.`));
+      else flash.ok(`Admin ${form.name} created with Admin ID ${res.adminid}. A welcome email was sent to ${form.email.trim().toLowerCase()}.`);
       setCreating(false);
       setForm(EMPTY);
       reload();
@@ -167,12 +172,13 @@ export default function SuperAdmins() {
                 <tr className="text-left">
                   <th className="px-3 py-2">Admin</th><th className="px-3 py-2">Businesses</th><th className="px-3 py-2">Phone</th>
                   <th className="px-3 py-2">Users</th><th className="px-3 py-2">Tabs</th><th className="px-3 py-2">Status</th>
-                  <th className="px-3 py-2">Created</th><th className="px-3 py-2">Last activity</th><th className="px-3 py-2 text-right">Actions</th>
+                  <th className="px-3 py-2">Created</th><th className="px-3 py-2">Last activity</th>
                 </tr>
               </thead>
               <tbody>
                 {rows.map((a) => (
-                  <tr key={a.id}>
+                  <Fragment key={a.id}>
+                  <tr className="[&>td]:border-b-0">
                     <td className="px-3 py-2.5">
                       <div className="flex items-center gap-3">
                         <Avatar name={a.name} size={34} />
@@ -208,8 +214,11 @@ export default function SuperAdmins() {
                       {a.last_action_at ? timeAgo(a.last_action_at) : "None yet"}
                       <div className="text-xs text-violet-200/60">sign-in: {a.last_login_at ? timeAgo(a.last_login_at) : "never"}</div>
                     </td>
-                    <td className="px-3 py-2.5">
-                      <div className="flex justify-end gap-1.5 whitespace-nowrap">
+                  </tr>
+                  <tr>
+                    <td colSpan={8} className="px-3 pb-3 pt-0">
+                      <div className="flex flex-wrap gap-1.5 whitespace-nowrap">
+                        {!a.logo_path && <button type="button" onClick={() => openEdit(a)} className="sf-btn-ghost flex items-center gap-1 px-2.5 py-1.5 text-xs"><ImagePlus className="h-3.5 w-3.5" /> Add logo</button>}
                         <button type="button" onClick={() => openEdit(a)} className="sf-btn-ghost flex items-center gap-1 px-2.5 py-1.5 text-xs"><Pencil className="h-3.5 w-3.5" /> Edit</button>
                         <button type="button" onClick={() => setBizFor(a)} className="sf-btn-ghost flex items-center gap-1 px-2.5 py-1.5 text-xs"><Building2 className="h-3.5 w-3.5" /> Businesses</button>
                         <Link href={`/super/permissions?admin=${a.id}`} className="sf-btn-ghost flex items-center gap-1 px-2.5 py-1.5 text-xs"><KeyRound className="h-3.5 w-3.5" /> Tabs</Link>
@@ -222,6 +231,7 @@ export default function SuperAdmins() {
                       </div>
                     </td>
                   </tr>
+                  </Fragment>
                 ))}
               </tbody>
             </table>
@@ -242,6 +252,11 @@ export default function SuperAdmins() {
             <Field label="Password" hint="At least 8 characters with a letter and a number. Share it with the admin privately; they can change it with Forgot password.">
               <input type="password" value={form.password} onChange={(e) => setForm({ ...form, password: e.target.value })} className="sf-input h-10 w-full" autoComplete="new-password" />
             </Field>
+          </div>
+          <div className="sm:col-span-2">
+            <div className="mb-1 text-xs font-semibold text-violet-200/80">Logo of this client</div>
+            <NewLogo file={logo} onChange={setLogo} />
+            <p className="mt-1 text-xs text-violet-200/70">{LOGO_NOTE}</p>
           </div>
         </div>
         <div className="mt-4 rounded-xl border border-violet-400/30 bg-white/5 p-3">
@@ -286,6 +301,13 @@ export default function SuperAdmins() {
           <Field label="Email"><input type="email" value={edit.email} onChange={(e) => setEdit({ ...edit, email: e.target.value })} className="sf-input h-10 w-full" /></Field>
           <Field label="Phone number"><input value={edit.phone} onChange={(e) => setEdit({ ...edit, phone: e.target.value })} className="sf-input h-10 w-full" /></Field>
         </div>
+        {editFor && (
+          <div className="mt-4">
+            <div className="mb-1 text-xs font-semibold text-violet-200/80">Logo of this client</div>
+            <SavedLogo key={editFor.id} owner="admins" id={editFor.id} logo={editFor.logo_path} name={editFor.name} onSaved={reload} />
+            <p className="mt-1 text-xs text-violet-200/70">{LOGO_NOTE} A business with its own logo (button Businesses) uses that one.</p>
+          </div>
+        )}
         {editError && <p role="alert" className="mt-3 rounded-lg bg-red-500/15 px-3 py-2 text-sm text-red-300">{editError}</p>}
       </Modal>
 
@@ -356,6 +378,8 @@ function BusinessesModal({ admin, onClose, flash }: { admin: Admin; onClose: () 
                   if (window.confirm(`Delete the business ${b.name}? This works only when it has no users.`)) run(() => send(`/super/businesses/${b.id}`, "DELETE"), `Deleted ${b.name}.`);
                 }}><Trash2 className="h-4 w-4" /></button>
               </div>
+              <div className="sm:col-span-4"><SavedLogo key={b.id} small owner="businesses" id={b.id} logo={b.logo} name={b.name} onSaved={reload} />
+                {!b.logo && <span className="text-[11px] text-violet-200/60">Without its own logo this business uses the logo of the admin.</span>}</div>
             </div>
           );
         })}

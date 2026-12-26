@@ -23,3 +23,10 @@ Thumbs.db
 
 # Nested Git repositories
 **/.git/
+
+# made while the app runs: posts, uploads and logos of customers
+aiagentbackend/storage/
+
+# left over from an update
+_finish_update/
+_backup_before_final/

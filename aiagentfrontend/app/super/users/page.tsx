@@ -55,10 +55,10 @@ export default function SuperUsers() {
   const rows = data?.items ?? [];
 
   const cards = k ? [
-    { label: "Total Users", value: num(k.total), note: `${num(k.google)} signed up with Google`, Icon: Users, cls: "sf-kpi sf-kpi-blue from-sky-600/40 to-sky-950/40 border-sky-400/60" },
-    { label: "Active Users", value: num(k.active), note: `${num(k.pending)} waiting · ${num(k.off)} switched off`, Icon: UserCheck, cls: "sf-kpi sf-kpi-teal from-purple-600/45 to-purple-950/40 border-purple-400/60" },
-    { label: "Client Admins", value: num(k.admins), note: `${num(k.active_admins)} active`, Icon: UserCog, cls: "sf-kpi sf-kpi-navy from-blue-600/40 to-blue-950/40 border-blue-400/60" },
-    { label: "Users with an Admin", value: num(k.with_admin), note: `${num(k.total - k.with_admin)} without an admin`, Icon: Link2, cls: "sf-kpi sf-kpi-green from-emerald-600/35 to-emerald-950/40 border-emerald-400/60" },
+    { label: "Total Users", open: () => setStatus("all"), value: num(k.total), note: `${num(k.google)} signed up with Google`, Icon: Users, cls: "sf-kpi sf-kpi-blue from-sky-600/40 to-sky-950/40 border-sky-400/60" },
+    { label: "Active Users", open: () => setStatus("active"), value: num(k.active), note: `${num(k.pending)} waiting · ${num(k.off)} switched off`, Icon: UserCheck, cls: "sf-kpi sf-kpi-teal from-purple-600/45 to-purple-950/40 border-purple-400/60" },
+    { label: "Client Admins", open: () => router.push("/super/admins"), value: num(k.admins), note: `${num(k.active_admins)} active`, Icon: UserCog, cls: "sf-kpi sf-kpi-navy from-blue-600/40 to-blue-950/40 border-blue-400/60" },
+    { label: "Users with an Admin", open: () => { setStatus("all"); setAdmin(""); }, value: num(k.with_admin), note: `${num(k.total - k.with_admin)} without an admin`, Icon: Link2, cls: "sf-kpi sf-kpi-green from-emerald-600/35 to-emerald-950/40 border-emerald-400/60" },
   ] : [];
 
   return (
@@ -77,7 +77,7 @@ export default function SuperUsers() {
       {k && (
         <div className="grid grid-cols-2 gap-3 xl:grid-cols-4">
           {cards.map((c) => (
-            <div key={c.label} className={`rounded-2xl border bg-gradient-to-br p-4 ${c.cls}`}>
+            <button key={c.label} type="button" onClick={c.open} className={`rounded-2xl text-left transition hover:brightness-110 border bg-gradient-to-br p-4 ${c.cls}`}>
               <div className="flex items-center gap-3">
                 <c.Icon className="h-9 w-9 shrink-0" />
                 <div>
@@ -86,7 +86,7 @@ export default function SuperUsers() {
                 </div>
               </div>
               <div className="mt-3 text-xs text-white/70">{c.note}</div>
-            </div>
+            </button>
           ))}
         </div>
       )}

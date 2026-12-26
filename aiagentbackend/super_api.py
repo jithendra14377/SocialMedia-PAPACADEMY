@@ -8,11 +8,14 @@ from datetime import date, datetime, timedelta, timezone
 
 import bcrypt
 import psycopg
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, File, HTTPException, UploadFile
+from fastapi.responses import FileResponse
 from pydantic import BaseModel
 
 import accounts
 import business
+import media_store
+import post_logo
 from accounts import DEFAULT_TABS, TAB_KEYS, TAB_LABEL, TABS, clean_phone, email_taken, is_super
 from settings_mail import email_welcome
 
@@ -213,13 +216,13 @@ def build_router(pool, current_user, audit, notify, check_password, email_re) ->
         with pool.connection() as conn:
             rows = conn.execute(
                 "SELECT a.adminid AS id, a.adminfullname AS name, a.adminemail AS email, a.businesstype AS business_type, "
-                "a.adminphonenumber AS phone, a.is_active, a.created_at, a.last_login_at, a.superadminid, "
+                "a.adminphonenumber AS phone, a.logo_path, a.is_active, a.created_at, a.last_login_at, a.superadminid, "
                 "s.superadminfullname AS created_by, cardinality(a.userids) AS users, "
                 f"(SELECT COUNT(*) FROM admin_tab_access x WHERE x.admin_id=a.adminid AND {OPEN_TABS}) AS tabs, "
                 "(SELECT COUNT(*) FROM users u WHERE u.adminid=a.adminid AND u.status='active') AS active_users, "
                 "(SELECT MAX(l.created_at) FROM audit_log l WHERE l.admin_id=a.adminid) AS last_action_at, "
                 "(SELECT COALESCE(json_agg(json_build_object('id', b.id, 'name', b.name, 'type', b.business_type, 'type_name', b.type_name, "
-                " 'user_limit', b.user_limit, 'status', b.status, "
+                " 'user_limit', b.user_limit, 'status', b.status, 'logo', b.logo_path, "
                 " 'users', (SELECT COUNT(*) FROM users x WHERE x.business_id=b.id)) ORDER BY b.id), '[]'::json) "
                 " FROM admin_businesses b WHERE b.admin_id=a.adminid) AS businesses "
                 "FROM admins a LEFT JOIN superadmins s ON s.superadminid=a.superadminid "
@@ -309,11 +312,55 @@ def build_router(pool, current_user, audit, notify, check_password, email_re) ->
         with pool.connection() as conn:
             a = get_admin(conn, aid)
             n = conn.execute("SELECT COUNT(*) AS n FROM users WHERE adminid=%s", (aid,)).fetchone()["n"]
+            for b in conn.execute("SELECT id FROM admin_businesses WHERE admin_id=%s", (aid,)).fetchall():
+                media_store.forget(conn, f"brand/business_{b['id']}_")
             conn.execute("DELETE FROM admins WHERE adminid=%s", (aid,))
             audit(conn, user["id"], "admin_deleted",
                   detail={"admin_id": aid, "name": a["adminfullname"], "email": a["adminemail"], "users_deleted": n})
+            media_store.forget(conn, f"brand/admin_{aid}_")
         accounts.forget(aid)
         return {"ok": True, "users_deleted": n}
+
+    # ---------------- The client's logo: the admin's own, or another one for a single business ----------------
+    LOGO_OF = {"admins": ("admin", "admins", "adminid"), "businesses": ("business", "admin_businesses", "id")}
+
+    def _owner(conn, what, row_id):
+        if what not in LOGO_OF:
+            raise HTTPException(404, "Not found.")
+        kind, table, col = LOGO_OF[what]
+        row = conn.execute(f"SELECT logo_path FROM {table} WHERE {col}=%s", (row_id,)).fetchone()
+        if not row:
+            raise HTTPException(404, "Not found.")
+        return kind, row["logo_path"]
+
+    @r.post("/api/super/{what}/{row_id}/logo")
+    async def upload_logo(what: str, row_id: int, file: UploadFile = File(...), user=Depends(require_superadmin)):
+        data = await file.read(post_logo.LARGEST + 1)
+        with pool.connection() as conn:
+            kind, _ = _owner(conn, what, row_id)
+            try:
+                rel = post_logo.store(conn, kind, row_id, data)
+            except ValueError as e:
+                raise HTTPException(400, str(e))
+            audit(conn, user["id"], "logo_uploaded", detail={f"{kind}_id": row_id})
+        return {"ok": True, "logo": rel}
+
+    @r.delete("/api/super/{what}/{row_id}/logo")
+    def delete_logo(what: str, row_id: int, user=Depends(require_superadmin)):
+        with pool.connection() as conn:
+            kind, _ = _owner(conn, what, row_id)
+            post_logo.remove(conn, kind, row_id)
+            audit(conn, user["id"], "logo_removed", detail={f"{kind}_id": row_id})
+        return {"ok": True}
+
+    @r.get("/api/super/{what}/{row_id}/logo")
+    def read_logo(what: str, row_id: int, user=Depends(require_superadmin)):
+        with pool.connection() as conn:
+            _, rel = _owner(conn, what, row_id)
+        f = media_store.here(post_logo.STORAGE / rel) if rel else None
+        if not f:
+            raise HTTPException(404, "No logo yet.")
+        return FileResponse(f, headers={"Cache-Control": "private, max-age=3600"})
 
     # ---------------- Users: everybody, and which admin each one belongs to ----------------
     @r.get("/api/super/users")

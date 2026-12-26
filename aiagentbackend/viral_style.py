@@ -7,7 +7,8 @@ camera, our video is still a filmed story in several scenes.
   learn(post)          Gemini watches the famous reel, video or picture and writes down HOW it looks and sounds, and why people share it.
                        Never WHAT belongs to its maker.
   ours(recipe, job)    turns that into a plan for the user's own subject. The screen shows both next to each other.
-  save / start         run in the background; the result is kept in viral_research.styles, one entry for each viral idea
+  save                 does both in the background; the result is kept in viral_research.styles, one entry for each viral idea
+  one_click, prepare   the button "Make in this style": the new post starts at once and the watching is its first step
   recipe_for(style, idea)  what goes into the new post (content_jobs.media_options["recipe"])
   block(job), pace(job)   what agent.py gives to the brain and to the scene plan
 
@@ -18,6 +19,7 @@ Instagram gives a picture or reel to its official hashtag search for a short tim
 import base64
 import json
 import re
+import time
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 from urllib.parse import urlparse
@@ -26,9 +28,11 @@ import httpx
 from psycopg.types.json import Jsonb
 
 import media
+import run_control
 import studio_tools
 
 QUEUE = ThreadPoolExecutor(max_workers=2, thread_name_prefix="style")
+PREPARE_SECONDS = 75        # a new post waits no longer than this for the famous post to be watched
 WATCH_SECONDS = 60          # of a long video only the start is watched
 MOST_BYTES = 14 * 1024 * 1024
 TEXTS = ("summary", "first_second", "light", "colours", "contrast", "camera", "energy", "people", "places", "words_on_screen", "voice", "music", "effects", "ending", "feeling",
@@ -163,11 +167,6 @@ def _put(pool, job_id: int, idea_id: str, value: dict) -> None:
         conn.execute("UPDATE viral_research SET styles = styles || %s WHERE job_id=%s", (Jsonb({idea_id: value}), job_id))
 
 
-def start(pool, job_id: int, idea: dict) -> None:
-    _put(pool, job_id, idea["id"], {"status": "running", "at": datetime.now(timezone.utc).isoformat()})
-    QUEUE.submit(save, pool, job_id, idea)
-
-
 def save(pool, job_id: int, idea: dict) -> None:
     from viral import user_words
     now = datetime.now(timezone.utc).isoformat()
@@ -190,6 +189,57 @@ def recipe_for(style: dict, idea: dict | None = None) -> dict:
     r, idea = style["recipe"], idea or {}
     return {**{k: r.get(k) for k in (*TAKE, "cut_every", "real")}, "plan": style["ours"], "tags": [str(t)[:40] for t in idea.get("hashtags") or []][:10],
             "keywords": [str(k)[:60] for k in idea.get("keywords") or []][:8]}
+
+
+def one_click(job_id: int, ideas: list[dict], style: dict) -> dict:
+    """The recipe a new post starts with. The hashtags and keywords of every ticked idea are in it at once; the way of filming comes from the first idea.
+    When nobody watched that post yet, prepare() does it as the first step of the new post, so the user never waits for it."""
+    first = ideas[0]
+    words = {"hashtags": list(dict.fromkeys(t for i in ideas for t in i.get("hashtags") or [])), "keywords": list(dict.fromkeys(k for i in ideas for k in i.get("keywords") or []))}
+    source = {"job": job_id, "idea": first["id"], "title": _short(first.get("title"), 120)}
+    if style.get("status") == "ready":
+        return {**recipe_for(style, words), "from": source}
+    return {"tags": [str(t)[:40] for t in words["hashtags"]][:10], "keywords": [str(k)[:60] for k in words["keywords"]][:8], "from": {**source, "watch": True}}
+
+
+def prepare(pool, job: dict) -> dict:
+    """First step of a post made with one click: watches the famous post. When that fails, the post is made with the lessons, hashtags and keywords alone."""
+    r = _recipe(job)
+    source = r.get("from") or {}
+    if not source.get("watch"):
+        return job
+    with pool.connection() as conn:
+        row = conn.execute("SELECT ideas, styles FROM viral_research WHERE job_id=%s", (source["job"],)).fetchone() or {"ideas": [], "styles": {}}
+    idea = next((i for i in row["ideas"] if i.get("id") == source["idea"]), None)
+    if idea and (row["styles"].get(idea["id"]) or {}).get("status") != "ready":
+        run_control.check()
+        work = QUEUE.submit(save, pool, source["job"], idea)
+        end = time.monotonic() + PREPARE_SECONDS
+        while not work.done() and time.monotonic() < end:
+            run_control.pause(0.5)
+    with pool.connection() as conn:
+        row = conn.execute("SELECT styles FROM viral_research WHERE job_id=%s", (source["job"],)).fetchone() or {"styles": {}}
+        style = row["styles"].get(source["idea"]) or {}
+        new = {**r, "from": {k: v for k, v in source.items() if k != "watch"}}
+        if style.get("status") == "ready":
+            new = {**recipe_for(style, {"hashtags": r.get("tags"), "keywords": r.get("keywords")}), "from": new["from"]}
+        options = {**(job.get("media_options") or {}), "recipe": new}
+        conn.execute("UPDATE content_jobs SET media_options=%s WHERE id=%s", (Jsonb(options), job["id"]))
+    return {**job, "media_options": options}
+
+
+def viral_words(options: dict | None, tags: list[str], keywords: list[str]) -> tuple[list[str], list[str]]:
+    """The hashtags and keywords of the viral idea are always in the post, also when the brain forgot them."""
+    r = (options or {}).get("recipe") or {}
+
+    def mix(viral, own, most, sure):
+        same = lambda x: re.sub(r"\W", "", str(x)).lower()
+        have = {same(x) for x in own}
+        first = [x for x in viral if same(x) and same(x) not in have][:max(0, sure - sum(1 for x in viral if same(x) in have))]
+        keep = [x for x in own if same(x) in {same(v) for v in viral}]
+        return (keep + first + [x for x in own if x not in keep])[:most]
+    tidy = ["#" + re.sub(r"[^\w]", "", str(t)) for t in r.get("tags") or []]
+    return mix([t for t in tidy if len(t) > 2], tags, 12, 5), mix(r.get("keywords") or [], keywords, 12, 5)
 
 
 def _recipe(job) -> dict:

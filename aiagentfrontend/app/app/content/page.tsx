@@ -30,7 +30,7 @@ type Job = {
   hashtags: string[]; copy_by_platform: Record<string, string>;
   steps: Step[]; assets: Asset[]; post_code?: string; selected_asset_ids: number[]; needs_selection: boolean;
   gen_state?: string | null; waiting_before?: number; elapsed: number | null; usual_seconds?: number | null;
-  keywords?: string[]; post_format?: string | null;
+  keywords?: string[]; post_format?: string | null; from_viral?: boolean;
 };
 type JobItem = { id: number; status: string; seo_title: string | null; instruction: string; created_at: string; thumb: number | null; images: number; has_video: boolean; aspect: string; results: { platform: string; status: string }[]; scheduled_platform: string | null; post_format: string | null; gen_state: string | null; elapsed: number | null };
 type CType = { key: string; label: string; hint: string };
@@ -57,6 +57,7 @@ const KINDS: { key: KindKey; label: string }[] = [
 
 const STEP_LABEL: Record<string, string> = {
   read_inputs: "Reading your attachments and links",
+  watch_viral: "Watching the viral post to learn its style",
   plan_content: "Understanding your request",
   write_copy: "Writing SEO title, description and hashtags",
   generate_image: "Creating an image",
@@ -184,7 +185,7 @@ export default function ContentStudio() {
     window.history.replaceState(null, "", "/app/content");
   }, []);
 
-  // Thumbnails for pasted / attached pictures, like ChatGPT and Claude show them
+  // Thumbnails for pasted / attached pictures, shown as small tiles
   const [previews, setPreviews] = useState<string[]>([]);
   useEffect(() => {
     const urls = files.map((f) => (f.type.startsWith("image/") ? URL.createObjectURL(f) : ""));
@@ -255,7 +256,7 @@ export default function ContentStudio() {
         setSendAs((old) => old || (isPostType(j.post_format) ? j.post_format : ""));
         if (j.status === "draft" && startedRef.current === jobId) {
           startedRef.current = null;
-          if (!j.needs_selection && j.gen_state !== "cancelled") setChoose(true);       // more than one result: the user picks first
+          if (!j.from_viral && !j.needs_selection && j.gen_state !== "cancelled") setChoose(true);       // more than one result: the user picks first
         }
         if (j.status !== "generating") { loadJobs(); reloadCredits(); return; }
       } catch (e) {
@@ -329,6 +330,17 @@ export default function ContentStudio() {
     } finally {
       setStarting(false);
     }
+  }
+
+  // A post that was not finished: the same request once more, without typing it again
+  async function again(fromPictures: boolean) {
+    if (!job) return;
+    setAsking(true); setError("");
+    try {
+      const { id } = await api<{ id: number }>(`/jobs/${job.id}/again`, { method: "POST", body: JSON.stringify({ from_pictures: fromPictures }) });
+      startedRef.current = id;
+      setJob(null); setJobId(id); loadJobs();
+    } catch (e) { setError((e as Error).message); } finally { setAsking(false); }
   }
 
   async function choosePost(ids: number[]) {
@@ -720,6 +732,15 @@ export default function ContentStudio() {
                         {statusText(job)}
                       </p>
                     )}
+                    {job.status === "failed" && (
+                      <div className="mb-3 flex flex-wrap gap-2">
+                        <button type="button" disabled={asking} onClick={() => again(false)} className="sf-btn px-4 py-2 text-sm">Try again</button>
+                        {["reel", "short", "video"].includes(job.post_format ?? "") && (
+                          <button type="button" disabled={asking} onClick={() => again(true)} title="Your pictures with movement, words and sound. It needs no video service."
+                            className="rounded-xl border border-violet-400/50 bg-white/10 px-4 py-2 text-sm hover:bg-white/15 disabled:opacity-50">Make it from moving pictures</button>
+                        )}
+                      </div>
+                    )}
 
                     <div className="mb-3 flex flex-wrap gap-1 rounded-xl border border-violet-400/25 bg-white/5 p-1 text-xs">
                       {([["preview", "Post Preview"], ["caption", "Caption"], ["hashtags", "Hashtags"], ["variations", "Platform Variations"]] as const).map(([k, l]) => (
@@ -734,9 +755,12 @@ export default function ContentStudio() {
                       <div className="space-y-3">
                         <MediaChooser assets={job.assets} selected={job.selected_asset_ids} locked={!canPick} busy={picking} onChange={choosePost} />
                         {canPick && job.assets.length > 0 && (
-                          <button type="button" disabled={!chosen.length || picking} onClick={() => (job.status === "draft" ? setChoose(true) : setAsk(true))} className="sf-btn w-full py-2.5 text-sm">
+                          <button type="button" disabled={!chosen.length || picking} onClick={() => (job.status === "draft" && !job.from_viral ? setChoose(true) : setAsk(true))} className="sf-btn w-full py-2.5 text-sm">
                             {chosen.length ? "Continue with this" : "Select what to post first"}
                           </button>
+                        )}
+                        {job.from_viral && job.status === "draft" && (
+                          <button type="button" onClick={() => router.push(`/app/viral?job=${job.id}`)} className="text-xs text-violet-200/70 underline hover:text-white">Viral ideas for this post (optional)</button>
                         )}
                         <div>
                           <div className="text-xs text-violet-200/70">SEO title</div>

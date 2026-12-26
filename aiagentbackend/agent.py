@@ -10,20 +10,24 @@ How a job runs:
      (Agnes AI first, Cloudflare as the backup for pictures). A video is filmed scene by scene and edited
      with voice-over, words on screen and music (director.py), then the post is submitted.
 """
-import base64, html as htmllib, ipaddress, json, math, os, re, socket, threading
+import base64, html as htmllib, ipaddress, json, math, re, socket, threading
 import urllib.error, urllib.request
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from urllib.parse import urljoin, urlparse
 
 from openai import (APIConnectionError, APITimeoutError, AuthenticationError, BadRequestError,
-                    InternalServerError, NotFoundError, OpenAI, PermissionDeniedError, RateLimitError)
+                    InternalServerError, NotFoundError, PermissionDeniedError, RateLimitError)
 from PIL import Image
 from psycopg.types.json import Jsonb
 
+import brain
+import clear_look
+import craft
 import director
 import media
 import playbook
+import post_logo
 import real_look
 import run_control
 import studio_tools
@@ -55,13 +59,13 @@ Rules:
 
 SEO title: 40 to 65 characters, main keyword of the subject first, specific, no clickbait.
 Description: 3 to 5 short sentences, 150 to 600 characters: what it is, why it matters to the audience, a call to action. Natural keywords.
-Hashtags: 6 to 10, no spaces inside a tag, most specific first, ending with one or two broad tags.
+Hashtags: 6 to 10, no spaces inside a tag, the five most exact ones first (only these go to Instagram, which allows 5), then one or two broad ones.
 Keywords: 6 to 10 SEO keywords or short phrases people type when they search for this subject (no # sign).
 Captions (one per platform):
-- instagram: friendly, 2 to 4 short lines, a few emojis, a call to action, 5 hashtags at the end.
-- facebook: warm and clear, 3 to 4 sentences, a call to action.
-- youtube: a descriptive title-style line, then one short paragraph.
-- linkedin: professional, 3 to 5 short lines, no slang, a call to action.
+- instagram: friendly, 2 to 4 short lines, a few emojis, the main search words in a normal sentence, a call to action, 3 to 5 hashtags at the end and never more than 5.
+- facebook: warm and clear, 3 to 4 sentences, a call to action, at most 3 hashtags.
+- youtube: a line with the words people type to find it, then one short paragraph and 3 hashtags.
+- linkedin: professional, 3 to 5 short lines, no slang, a call to action, at most 3 hashtags.
 - x: under 260 characters, one or two hashtags.
 - tiktok: very short and punchy, 1 or 2 lines, 3 hashtags.
 If the user gave a link (course page, shop, booking page), put that exact link in the facebook, linkedin, x and youtube captions.
@@ -177,19 +181,10 @@ TOOLS = [
 ]
 
 
-# ---------------- the brain (text models only: several free providers, tried in order) ----------------
+# ---------------- the brain (the text models, tried in order; brain.py knows every service) ----------------
 def brains():
-    """Reads LLM_1_*, LLM_2_* ... from .env. Falls back to the old LLM_API_KEY / LLM_BASE_URL / LLM_MODEL."""
-    out = []
-    for i in range(1, 6):
-        key = os.environ.get(f"LLM_{i}_KEY")
-        if key:
-            models = [m.strip() for m in os.environ.get(f"LLM_{i}_MODEL", "").split(",") if m.strip()]
-            out.append({"idx": i, "key": key, "url": os.environ[f"LLM_{i}_URL"], "models": models})
-    if not out and os.environ.get("LLM_API_KEY"):
-        models = [m.strip() for m in os.environ.get("LLM_MODEL", "").split(",") if m.strip()]
-        out.append({"idx": 0, "key": os.environ["LLM_API_KEY"], "url": os.environ["LLM_BASE_URL"], "models": models})
-    return out
+    """ChatGPT and LLM_1 ... LLM_5, as far as their keys are in .env."""
+    return brain.configured()
 
 
 def awake_brains():
@@ -206,13 +201,7 @@ def tired(model, error):
         media.rest(f"brain:{model}", 1800 if whole_day else 60, error)
 
 
-def provider_name(url):
-    host = urlparse(url).netloc
-    for needle, name in (("googleapis", "Google Gemini"), ("groq", "Groq"), ("huggingface", "Hugging Face"),("cerebras", "Cerebras"),
-                         ("openrouter", "OpenRouter"), ("mistral", "Mistral")):
-        if needle in host:
-            return name
-    return host or "Custom"
+provider_name = brain.name_of
 
 
 def model_options():
@@ -227,22 +216,22 @@ SKIP = (AuthenticationError, PermissionDeniedError, NotFoundError, BadRequestErr
 def chat(state, messages):
     """Ask the brain. The model picked on the Content page goes first and the others are backups.
     Overloads are retried, bad keys or models are skipped. Once one answers, we stay with it."""
-    if state["current"]:
-        options = [state["current"]]
-    else:
-        options = [(b, m) for b in awake_brains() for m in b["models"]]
-        pref = state.get("preferred")
-        if pref:
-            options.sort(key=lambda o: 0 if f"{o[0]['idx']}:{o[1]}" == pref else 1)
+    options = [(b, m) for b in awake_brains() for m in b["models"]]
+    now = state["current"]
+    first = f"{now[0]['idx']}:{now[1]}" if now else state.get("preferred")
+    if first:                                    # a brain that stops in the middle of a post is replaced by the next one
+        if now and first not in {f"{b['idx']}:{m}" for b, m in options}:
+            options.insert(0, now)
+        options.sort(key=lambda o: 0 if f"{o[0]['idx']}:{o[1]}" == first else 1)
     if not options:
-        raise RuntimeError("No brain configured. Add LLM_1_KEY, LLM_1_URL and LLM_1_MODEL to .env")
+        raise RuntimeError("No text brain is switched on. The owner must switch one on in the AI Models tab, or add OPENAI_API_KEY or the LLM_1 lines to .env")
     last = None
     for b, m in options:
         for attempt in range(2):
             run_control.check()
             if last and run_control.left() < 60:
                 raise last
-            c = OpenAI(api_key=b["key"], base_url=b["url"], timeout=max(10.0, min(40.0, run_control.left())), max_retries=0)
+            c = brain.client(b, max(10.0, min(60.0, run_control.left())))
             try:
                 resp = c.chat.completions.create(model=m, messages=messages, tools=TOOLS)
                 state["current"] = (b, m)
@@ -266,17 +255,17 @@ IMAGE_MIME = {".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", 
 
 
 def describe_image(path: Path):
-    """Uses a Gemini brain (the only vision-capable one we have) to describe an attached image."""
+    """The first brain that can see describes the attached picture."""
     prompt = "Describe this image for a social media writer: the subject, setting, any visible text, and the mood. Maximum 120 words."
     mime = IMAGE_MIME[path.suffix.lower()]
     data = base64.b64encode(path.read_bytes()).decode()
-    last = "no Gemini brain configured"
+    last = "no brain that can look at pictures"
     for b in awake_brains():
-        if "googleapis.com" not in b["url"]:
-            continue
         for m in b["models"]:
+            if not brain.can_see(b, m):
+                continue
             try:
-                c = OpenAI(api_key=b["key"], base_url=b["url"], timeout=40.0, max_retries=0)
+                c = brain.client(b)
                 r = c.chat.completions.create(model=m, messages=[{"role": "user", "content": [
                     {"type": "text", "text": prompt},
                     {"type": "image_url", "image_url": {"url": f"data:{mime};base64,{data}"}},
@@ -408,6 +397,8 @@ def tool_write_copy(pool, job_id, a):
         return {"error": "The X caption must be 280 characters or fewer."}
 
     with pool.connection() as conn:
+        options = conn.execute("SELECT media_options FROM content_jobs WHERE id=%s", (job_id,)).fetchone()["media_options"]
+        tags, keywords = viral_style.viral_words(options, tags, keywords)
         conn.execute(
             "UPDATE content_jobs SET seo_title=%s, description=%s, hashtags=%s, keywords=%s, "
             "copy_by_platform=%s, updated_at=NOW() WHERE id=%s",
@@ -418,11 +409,23 @@ def tool_write_copy(pool, job_id, a):
 
 
 
+def kind_of(pool, job) -> str:
+    """The content type the user picked, else the one the words point to, else the type of the business the post is for."""
+    if job.get("content_type") not in ("", "auto", None):
+        return job["content_type"]
+    found = topics.guess(job.get("user_prompt") or job["instruction"])
+    if found or not job.get("brand_ids"):
+        return found
+    with pool.connection() as conn:
+        row = conn.execute("SELECT category FROM brands WHERE id = ANY(%s) ORDER BY id LIMIT 1", (job["brand_ids"],)).fetchone()
+    return row["category"] if row and row["category"] in CONTENT_TYPES else ""
+
+
 def type_block(key):
     t = CONTENT_TYPES.get(key)
     if not t or key == "auto":
         return "\n\nContent type: Auto detect. Work out the best style from the request."
-    return f"\n\nContent type chosen by the user: {t['label']}.\nFollow these type rules in addition to the rules above:\n{t['guide']}"
+    return f"\n\nContent type: {t['label']}.\nFollow these type rules in addition to the rules above:\n{t['guide']}"
 
 
 def style_suffix(content_type):
@@ -496,13 +499,15 @@ def tool_create_media(pool, job_id, a):
     """Makes exactly the planned number of images and the video. Calling it again only makes what is missing."""
     plan = plan_of(pool, job_id)
     job = job_row(pool, job_id)
-    style = style_suffix(job["content_type"]) if real_look.DRAWN.get() else real_look.clean(style_suffix(job["content_type"]))
+    kind = kind_of(pool, job)
+    style = style_suffix(kind) if real_look.DRAWN.get() else real_look.clean(style_suffix(kind))
     style = ", " + style.lstrip(", ") if style else ""
     aspect = plan.get("aspect_ratio", "1:1")
     refs = reference_pictures(job_id) if plan.get("attachments") == "reference" else []
     image_choice = plan.get("image_model", "auto")
     video_choice = plan.get("video_model", "auto")
     want_images = int(plan.get("images", 0))
+    logo = post_logo.for_job(pool, job)          # the client's own logo, unless the user wrote "no logo"
     have_images, have_videos, _, video_tries = counts(pool, job_id)
 
     prompts = [p for p in (a.get("image_prompts") or []) if isinstance(p, dict) and str(p.get("prompt", "")).strip()]
@@ -546,6 +551,9 @@ def tool_create_media(pool, job_id, a):
                 with pool.connection() as conn:
                     n = conn.execute("SELECT COUNT(*) AS n FROM assets WHERE job_id=%s AND kind='image'", (job_id,)).fetchone()["n"]
                 path = folder / f"image_{n + 1}.jpg"
+                if logo:
+                    (folder / f"_clean_{n + 1}.jpg").write_bytes(data)      # for a video from pictures, which gets its own logo
+                    data = post_logo.on_picture(data, logo)
                 path.write_bytes(data)
                 aid = add_asset(pool, job_id, "image", path, model_id)
                 finish_step(pool, step_id, {"ok": True, "asset_id": aid, "model": model_id,
@@ -576,7 +584,9 @@ def tool_create_media(pool, job_id, a):
                     """The pictures of the post that are ready, for the spare video."""
                     with pool.connection() as conn:
                         rows = conn.execute("SELECT storage_path FROM assets WHERE job_id=%s AND kind='image' ORDER BY id", (job_id,)).fetchall()
-                    return [STORAGE_DIR / r["storage_path"] for r in rows]
+                    files = [STORAGE_DIR / r["storage_path"] for r in rows]
+                    clean = [f.with_name(f.name.replace("image_", "_clean_")) for f in files]
+                    return [c if logo and c.exists() else f for c, f in zip(clean, files)]
                 caps = [str(p.get("caption", ""))[:60] for p in prompts]
                 # our own music goes under the video, so the video itself must not come with other music
                 quiet = " Only the natural sound of the scene, no music, no speech." if plan.get("sound") and (plan.get("music", True) or script) else ""
@@ -593,6 +603,8 @@ def tool_create_media(pool, job_id, a):
                             voice_file, voice_error = speaking.result(timeout=max(5, run_control.left()))
                         except TimeoutError:
                             voice_error = "the voice service was too slow"
+                    if logo:
+                        post_logo.on_video(path, logo)
                     aid = add_asset(pool, job_id, "video", path, model_id)
                     label = media.VIDEO_BY_ID[model_id]["label"]
                     finish_step(pool, step_id, {"ok": True, "asset_id": aid, "seconds": length, "model": model_id, "clips": n_clips,
@@ -603,15 +615,14 @@ def tool_create_media(pool, job_id, a):
                     own_sound = bool(media.VIDEO_BY_ID[model_id].get("audio")) and media.has_sound(path)
                     if plan.get("sound"):
                         snd = a.get("sound") if isinstance(a.get("sound"), dict) else {}
-                        kw = str(snd.get("keywords") or "").strip() or (job.get("seo_title") or "upbeat")
-                        music = (str(snd.get("music") or "").strip() or kw) if plan.get("music", True) else ""
+                        music = craft.music_words(kind, str(snd.get("music") or "") or str(snd.get("keywords") or "")) if plan.get("music", True) else ""
                         # a video that came with natural sound needs no extra effect
                         effects = str(snd.get("effects") or "").strip() if plan.get("effects", True) and not own_sound else ""
                     if plan.get("sound") and (music or effects or voice_file):
                         sid = log_step(pool, job_id, "add_sound", {"music": music[:100], "effects": effects[:100], "voice": script[:600]})
                         try:
                             credit = media.add_audio(path, music, effects, length, track=str(plan.get("track") or "") if music else "",
-                                                     content_type=job.get("content_type") or "",
+                                                     content_type=kind,
                                                      topic=f"{job.get('seo_title') or ''} {(job.get('user_prompt') or job['instruction'])[:300]}",
                                                      keep_own=own_sound, voice_file=voice_file)
                             if voice_error:
@@ -642,6 +653,8 @@ def tool_create_media(pool, job_id, a):
             print(f"[agent] job {job_id} pictures failed: {e!r}")
     finally:
         helpers.shutdown(wait=False, cancel_futures=True)      # never wait for a voice that is too slow
+        for f in (STORAGE_DIR / f"job_{job_id}").glob("_clean_*.jpg"):
+            f.unlink(missing_ok=True)
 
     have_images, have_videos, _, _ = counts(pool, job_id)
     if have_images == 0 and have_videos == 0:
@@ -730,12 +743,15 @@ def run_tool(pool, job_id, name, args):
 
 def settle(pool, job_id, failed=False):
     """Gives back the credits of what was not made, and counts what was made."""
+    import costs
     import daily
     with pool.connection() as conn:
         rows = conn.execute("SELECT kind, provider FROM assets WHERE job_id=%s", (job_id,)).fetchall()
         made = [r["provider"] or "" for r in rows if r["kind"] == "image" and r["provider"] != "upload"]
         vids = [r["provider"] or "" for r in rows if r["kind"] == "video"]
-        daily.settle(conn, job_id, len(made), len(vids), failed=failed)
+        opts = (conn.execute("SELECT media_options AS o FROM content_jobs WHERE id=%s", (job_id,)).fetchone() or {}).get("o") or {}
+        dollars = {"image": sum(costs.spent("image", x, 0) for x in made), "video": sum(costs.spent("video", x, opts.get("seconds") or 0) for x in vids)}
+        daily.settle(conn, job_id, len(made), len(vids), failed=failed, dollars=dollars)
 
 
 def fail_job(pool, job_id, message):
@@ -788,7 +804,8 @@ def attachment_mode(prompt, folder):
 
 
 def use_attached_images(pool, job_id, limit):
-    """Copies up to `limit` attached pictures in as post images (JPEG, so Instagram accepts them)."""
+    """Copies up to `limit` attached pictures in as post images (JPEG, so Instagram accepts them), with the client's logo."""
+    logo = post_logo.for_job(pool, job_row(pool, job_id))
     src = STORAGE_DIR / "uploads" / f"job_{job_id}"
     folder = STORAGE_DIR / f"job_{job_id}"
     added = 0
@@ -803,7 +820,9 @@ def use_attached_images(pool, job_id, limit):
             continue  # not a real picture
         folder.mkdir(parents=True, exist_ok=True)
         dst = folder / f"image_{added + 1}.jpg"
-        rgb.save(dst, "JPEG", quality=92)
+        rgb.save(dst, "JPEG", quality=95, subsampling=0)
+        if logo:
+            dst.write_bytes(post_logo.on_picture(dst.read_bytes(), logo))
         add_asset(pool, job_id, "image", dst, "upload")
         added += 1
     return added
@@ -817,6 +836,7 @@ def run_agent(pool, job_id):
 
         # Real camera pictures, unless the user asks for a drawing
         real_look.DRAWN.set(real_look.wants_drawing(prompt, job["content_type"]))
+        clear_look.DARK_OK.set(clear_look.dark_wanted(prompt))
 
         # 1. Read attachments and links, if any
         context = ""
@@ -828,8 +848,14 @@ def run_agent(pool, job_id):
             with pool.connection() as conn:
                 conn.execute("UPDATE content_jobs SET brief=%s WHERE id=%s", (context, job_id))
 
+        # Made with "Make in this style": the famous post is watched first
+        if ((job.get("media_options") or {}).get("recipe") or {}).get("from", {}).get("watch"):
+            sid = log_step(pool, job_id, "watch_viral")
+            job = viral_style.prepare(pool, job)
+            finish_step(pool, sid, {"ok": True})
+
         # What the post is about: the content type the user picked, else the one the words point to. It decides how the video is told.
-        kind = job["content_type"] if job["content_type"] not in ("", "auto", None) else topics.guess(prompt)
+        kind = kind_of(pool, job)
 
         # 2. The media plan, decided in code from the user's own words
         plan = media.plan_media(prompt, fmt, job.get("media_options"))
@@ -876,6 +902,7 @@ def run_agent(pool, job_id):
             if plan["sound"] and not media.sound_ready():
                 plan["sound"] = False
         bits.append(f"shape {plan['aspect_ratio']}")
+        bits.append("your logo in the top right corner" if post_logo.for_job(pool, job) else "no logo")
         plan["summary"] = "Plan: " + ", ".join(bits) + (" · " + " ".join(plan["notes"]) if plan["notes"] else "")
         log_step(pool, job_id, "plan_content", {"prompt": prompt[:500], "format": fmt}, status="done", output=plan)
 
@@ -906,7 +933,7 @@ def run_agent(pool, job_id):
         # 3. The brain writes, our tools make the media
         choice = job["model_choice"]
         state = {"current": None, "preferred": None if choice == "auto" else choice}
-        system = SYSTEM + EXTRA + type_block(job["content_type"]) + playbook.block(kind, plan["seconds"] or 0, need_shots) + lessons_block(pool, job) + viral_style.block(job) + real_look.rules()
+        system = SYSTEM + EXTRA + type_block(kind) + playbook.block(kind, plan["seconds"] or 0, need_shots) + craft.block(kind, job.get("post_format") or "") + lessons_block(pool, job) + viral_style.block(job) + real_look.rules()
         messages = [
             {"role": "system", "content": system},
             {"role": "user", "content":
@@ -951,7 +978,7 @@ def run_agent(pool, job_id):
             fail_job(pool, job_id, ("The agent did not create content: " + note[:300]) if note
                      else "The agent stopped before submitting for approval.")
     except RETRY:
-        fail_job(pool, job_id, "The free AI text services are overloaded or rate-limited right now. Wait a minute and run again.")
+        fail_job(pool, job_id, "All text brains are busy or have no credit right now, so nothing was made. Try again in a few minutes.")
     except Exception as e:
         print(f"[agent] job {job_id} crashed: {e!r}")
         fail_job(pool, job_id, f"{type(e).__name__}: {str(e)[:200]}")

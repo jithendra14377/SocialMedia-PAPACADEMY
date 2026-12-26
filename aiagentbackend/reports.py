@@ -10,6 +10,7 @@ report, because the app keeps a short copy of it in the audit log (snapshot).
 
 The Super Admin's file has every admin. An admin's file has only that admin's users.
 """
+import re
 from datetime import date, datetime, timedelta, timezone
 
 from fastapi import APIRouter, Depends, HTTPException, Response
@@ -25,9 +26,19 @@ APPROVAL = {"draft": "Not sent yet", "generating": "Not sent yet", "failed": "No
             "pending_approval": "Waiting for approval", "rejected": "Rejected by admin"}
 XLSX_TYPE = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
 MAX_DAYS = 92
-POST_COLS = ["Super Admin ID", "Admin ID", "User ID", "User name", "Business name", "Business type", "Platform",
-             "Content/post details", "Post date and time", "Publishing status", "Approval status", "Post ID", "Failure reason", "Admin name",
-             "Latest action", "Latest action time"]
+# The first sheet, one line for each post, in the order in which people read it: who, what, was it posted, where, why not
+POST_COLS = ["No.", "Post ID", "Super Admin ID", "Admin", "Admin ID", "User", "User ID", "Business", "What was created", "Title", "Created on",
+             "Approval", "Posted?", "Platforms", "Posted on", "ID on the platform", "Failure reason", "What to do"]
+WHAT_TO_DO = (      # words in the reason -> one simple step. The first match counts
+    (r"no social media account|not connected|test mode only", "Open Integrations and connect the account, then press Post now."),
+    (r"sign-in|token|expired|session|OAuth|permission|HTTP 40[13]\b|not authori[sz]ed|password", "The user opens Integrations, presses Disconnect and Connect for this account, then Post now."),
+    (r"PUBLIC_BASE_URL|ffmpeg|\.env|API key", "The Super Admin corrects this setting (see the book, chapter .env), then Post now."),
+    (r"credit|balance|free amount|used up", "The Super Admin checks the credits and keys on AI Models."),
+    (r"backend stopped", "First look at the account. Press Post now only when the post is not there."),
+    (r"busy|overloaded|too slow|took (?:too long|longer)|could not be reached|HTTP 5\d\d|HTTP 429|try again in", "Nothing is wrong with the post. Try again in a few minutes."),
+    (r"limit|quota|too many", "Wait until the next day, then press Post now."),
+    (r"image|video|picture|format|size|aspect", "Make the post again, or choose another picture or video."),
+)
 
 
 def file_name(d1: date, d2: date) -> str:
@@ -47,6 +58,33 @@ def publishing_status(p: dict) -> str:
     return "Not published"
 
 
+def advice(reason: str) -> str:
+    return next((text for words, text in WHAT_TO_DO if re.search(words, reason, re.I)), "Read the reason, correct the post and send it again.") if reason else ""
+
+
+def asked(r: dict) -> str:
+    """The user's own words, without the line that brands.py adds."""
+    return (r["instruction"] or "").split("\nThis post is for ")[0].strip()[:120]
+
+
+def created(r: dict) -> str:
+    """What the user made, for example: Reel (1 video), Carousel (3 pictures)."""
+    n = [f"{r[k]} {word}{'' if r[k] == 1 else 's'}" for k, word in (("images", "picture"), ("videos", "video")) if r[k]]
+    kind = FORMATS.get(r.get("post_format") or "", "Post")
+    return f"{kind} ({' and '.join(n)})" if n else f"{kind} (nothing was made)"
+
+
+def posted(r: dict) -> str:
+    """The one word everybody looks for."""
+    if r["deleted_at"] and not r["ok"]:
+        return "No, deleted"
+    if r["ok"]:
+        return ("Yes" if not r["bad"] else "Partly") + (" (test mode)" if r["test"] == r["ok"] else "")
+    if r["status"] == "failed" and not r["bad"]:
+        return "Not made"
+    return "Failed" if r["bad"] else "No, scheduled" if r["publishing"] == "Scheduled" else "No"
+
+
 def posts(conn, d1: date, d2: date, aid: int | None = None, *, admin_id: int | None = None, business_type: str | None = None,
           business_id: int | None = None, user_id: int | None = None, platform: str | None = None,
           posted_only: bool = False, job_ids: list[int] | None = None) -> list[dict]:
@@ -61,7 +99,7 @@ def posts(conn, d1: date, d2: date, aid: int | None = None, *, admin_id: int | N
         when, p["ids"] = "j.id = ANY(%(ids)s)", job_ids
     rows = conn.execute(f"""
         SELECT * FROM (
-          SELECT j.id, j.status, j.seo_title, j.description, j.instruction, j.post_format, j.rejection_reason, j.scheduled_at, j.scheduled_platform,
+          SELECT j.id, j.status, (SELECT COUNT(*) FROM platform_posts k WHERE k.job_id=j.id AND k.status='skipped') AS skipped, j.seo_title, j.description, j.instruction, j.post_format, j.rejection_reason, j.scheduled_at, j.scheduled_platform,
                  j.created_at, j.submitted_at, j.decided_at, j.first_publish_at, u.userid, u.userfullname, u.adminid,
                  a.adminfullname, a.superadminid,
                  COALESCE((SELECT array_agg(DISTINCT x.id) FROM brands br JOIN admin_businesses x ON x.id=br.business_id
@@ -103,6 +141,8 @@ def posts(conn, d1: date, d2: date, aid: int | None = None, *, admin_id: int | N
         r["reason"] = "; ".join(f"{PLATFORM_NAMES.get(x['platform'], x['platform'])}: {x['error']}"
                                 for x in res if x["status"] == "failed" and x["error"]) \
             or (r["rejection_reason"] if r["status"] == "rejected" else r["make_error"]) or ""
+        if r["status"] == "approved" and r["skipped"] and not r["ok"] + r["bad"]:      # the queue tried it, but there was no account
+            r["publishing"], r["reason"] = "Not published", r["reason"] or "No social media account is connected for this business."
         r["deleted_at"] = None
         r["posted_here"] = bool(r["first_publish_at"] and a <= r["first_publish_at"] < b)
         out.append(r)
@@ -179,6 +219,10 @@ def day_rows(conn, d1: date, d2: date, aid: int | None = None, **filters) -> lis
     for r in rows:
         r["platforms"] = r["platforms"] or PLATFORM_NAMES.get(r["scheduled_platform"] or "", "Not posted yet")
         r["latest"], r["latest_at"] = latest(r)
+        if re.search(r"write_copy|create_media|submit_for_approval", r["reason"]):      # a note from the agent to itself
+            r["reason"] = "The agent could not finish this post. Make it again."
+        r["created"], r["posted"], r["advice"] = created(r), posted(r), advice(r["reason"])
+        r["links"] = "; ".join(f"{PLATFORM_NAMES.get(x['platform'], x['platform'])}: {x['link']}" for x in r["results"] if x.get("link"))
     return _mark(rows, d1, d2)
 
 
@@ -200,10 +244,10 @@ def _details(r: dict) -> str:
     return text + (f"\n{r['description'][:400]}" if r["description"] else "") + (f"\n[{media}]" if media else "")
 
 
-def _post_row(r: dict) -> list:
-    return [r["superadminid"], r["adminid"], r["userid"], r["userfullname"], r["business"], r["type_label"], r["platforms"],
-            _details(r), business._loc(r["first_publish_at"]) or "Not posted", r["publishing"], r["approval"], r["code"], r["reason"],
-            r["adminfullname"], r["latest"], business._loc(r["latest_at"])]
+def _post_row(n: int, r: dict) -> list:
+    return [n, r["code"], r["superadminid"], r["adminfullname"] or "No admin", r["adminid"], r["userfullname"], r["userid"], r["business"], r["created"],
+            r["seo_title"] or asked(r), business._loc(r["created_at"]), r["approval"], r["posted"], r["platforms"],
+            business._loc(r["first_publish_at"]) or "", r["links"], r["reason"], r["advice"]]
 
 
 def counts(rows: list[dict]) -> dict:
@@ -264,9 +308,12 @@ def post_sheets(conn, d1: date, d2: date, aid: int | None = None, **filters) -> 
         u[9] += int(r["posted_here"] and r["ok"] > 0)
         u[10] += int(r["posted_here"] and r["bad"] > 0 and not r["ok"])
         u[11] += int(r["deleted_in"])
-    empty = ["", "", "", "", "", "", "", "No post had any activity in this time."]
+    empty = [""] * 9 + ["No post had any activity in this time."]
+    word = lambda n, one, many: f"{n} {one if n == 1 else many}"
+    first = {"title": f"SocialFlow report · {shown}", "note": f"{word(len(rows), 'post', 'posts')} · {n['published'] + n['partly']} posted · {n['failed']} failed · {sum(1 for r in rows if r['posted'] == 'Not made')} could not be made · {n['approved']} approved · "
+             f"{n['rejected']} rejected · 00:00 to 23:59 India time"}
     return [
-        ("Daily Report" if d1 == d2 else "Report", POST_COLS, [_post_row(r) for r in rows] or [empty]),
+        ("Daily Report" if d1 == d2 else "Report", POST_COLS, [_post_row(i, r) for i, r in enumerate(rows, 1)] or [empty], first),
         ("Summary", ["Item", "Value"], head),
         ("All posts (every stage)", ["Post ID", "Admin ID", "User ID", "User name", "Business name", "Business type", "Platform",
                                      "Content/post details", "Made", "Sent for approval", "Approved or rejected", "Posted", "Deleted",
@@ -283,7 +330,7 @@ ACTIONS = {"job_created": "Post started", "job_deleted": "Post deleted", "job_su
            "job_edited": "Post edited", "job_scheduled": "Post scheduled", "job_unscheduled": "Schedule removed",
            "reel_from_pictures": "Reel made from pictures", "draft_ready": "Draft ready", "media_selected": "Picture or video chosen", "viral_applied": "Viral version used",
            "viral_search": "Viral ideas searched", "business_updated": "Business changed", "report_downloaded": "Report downloaded",
-           "daily_limits_updated": "Daily limits changed", "user_login": "User signed in", "admin_login": "Admin signed in",
+           "daily_limits_updated": "Limits changed", "logo_uploaded": "Client logo added", "logo_removed": "Client logo removed", "user_login": "User signed in", "admin_login": "Admin signed in",
            "superadmin_login": "Super Admin signed in", "login_failed": "Sign-in failed"}
 
 
@@ -440,7 +487,8 @@ def build_router(pool, current_user, audit) -> APIRouter:
         return {"day": a.isoformat(), "to": b.isoformat(), "counts": counts(rows), "total": len(rows), "file": file_name(a, b),
                 "rows": [{"id": x["id"], "code": x["code"], "admin_id": x["adminid"], "admin": x["adminfullname"], "user_id": x["userid"],
                           "user": x["userfullname"], "business": x["business"], "type": x["type_label"], "platforms": x["platforms"],
-                          "title": x["seo_title"] or (x["instruction"] or "")[:120], "publishing": x["publishing"], "approval": x["approval"],
+                          "superadmin_id": x["superadminid"], "created": x["created"], "posted": x["posted"], "links": x["links"], "advice": x["advice"],
+                          "title": x["seo_title"] or asked(x), "publishing": x["publishing"], "approval": x["approval"],
                           "reason": x["reason"], "latest": x["latest"], "latest_at": t(x["latest_at"]),
                           "created_at": t(x["created_at"]), "submitted_at": t(x["submitted_at"]), "decided_at": t(x["decided_at"]),
                           "posted_at": t(x["first_publish_at"])} for x in rows[-300:][::-1]]}

@@ -57,7 +57,7 @@ export default function IntegrationsPage() {
         <Kpi icon={PlugZap} label="Total Integrations" value={num(d.kpi.total)} sub={<span className="text-xs text-violet-200/65">{Object.entries(d.categories).map(([k, v]) => `${v} ${CAT_LABEL[k] ?? k}`).join(" · ")}</span>} />
         <Kpi icon={CheckCircle2} label="Connected" value={num(d.kpi.connected)} color={PAP.green} sub={<span className="text-xs text-violet-200/65">{d.kpi.total ? Math.round((d.kpi.connected / d.kpi.total) * 100) : 0}% of all</span>} />
         <Kpi icon={Unplug} label="Not Connected" value={num(d.kpi.disconnected + d.kpi.pending)} color={PAP.red} sub={<span className="text-xs text-violet-200/65">{num(d.kpi.pending)} ready, {num(d.kpi.disconnected)} need keys</span>} />
-        <Kpi icon={RefreshCcw} label="Publishes (30 days)" value={num(d.kpi.syncs)} delta={d.kpi.syncs_delta} color={PAP.blue} />
+        <Kpi icon={RefreshCcw} label="Publishes (30 days)" href="/admin/moderation" value={num(d.kpi.syncs)} delta={d.kpi.syncs_delta} color={PAP.blue} />
         <Kpi icon={Clock} label="Last Publish" value={d.kpi.last_sync ? timeAgo(d.kpi.last_sync) : "—"} color={PAP.gold}
           sub={<span className="text-xs text-violet-200/65">{compact(d.kpi.media_30d)} media · {compact(d.kpi.api_30d)} API calls (30d)</span>} />
       </div>

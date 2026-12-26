@@ -44,7 +44,8 @@ def google_paid() -> bool:
 
 
 def fal_ready() -> bool:
-    return bool(media.env("FAL_KEY"))
+    """A fal.ai key has two parts with a ":" between them. With the first part alone every request is refused."""
+    return ":" in media.env("FAL_KEY").strip(":")
 
 
 def voice_ready() -> bool:
@@ -85,9 +86,43 @@ def _google(path: str, body: dict, timeout: int = 600) -> dict:
     return r.json()
 
 
+def _other_eyes() -> list[tuple]:
+    """ChatGPT can look at pictures too (not at videos): [(brain, model)]."""
+    import agent
+    import brain
+    return [(b, m) for b in agent.awake_brains() if brain.kind(b) != "google" for m in b["models"] if brain.can_see(b, m)]
+
+
+def can_look() -> bool:
+    return bool(gemini_key() or _other_eyes())
+
+
+def _with_others(parts: list, timeout: int) -> dict:
+    import brain
+    said, last = [], media.MediaError("no model could look at it")
+    for p in parts:
+        if "text" in p:
+            said.append({"type": "text", "text": p["text"]})
+        elif p.get("inline_data", {}).get("mime_type", "").startswith("image/"):
+            said.append({"type": "image_url", "image_url": {"url": f"data:{p['inline_data']['mime_type']};base64,{p['inline_data']['data']}"}})
+        else:                                    # a video: only Gemini can watch it
+            raise last
+    for b, m in _other_eyes()[:2]:
+        try:
+            r = brain.client(b, max(10, min(timeout, run_control.left()))).chat.completions.create(model=m, messages=[{"role": "user", "content": said}])
+            text = r.choices[0].message.content or ""
+            return json.loads(text[text.find("{"):text.rfind("}") + 1])
+        except Exception as e:
+            print(f"[studio] {m} could not look: {type(e).__name__}: {str(e)[:150]}")
+            last = e
+    raise last
+
+
 def look(parts: list, timeout: int = 90, tries: int = 2) -> dict:
     """Gemini looks at a picture or a video and answers with JSON. When one model is busy or not known, the next one is asked:
-    VIRAL_WATCH_MODEL, then the Gemini models that already write the texts."""
+    VIRAL_WATCH_MODEL, then the Gemini models that already write the texts. A picture can also be shown to the other brains."""
+    if not gemini_key():
+        return _with_others(parts, timeout)
     models = [media.env("VIRAL_WATCH_MODEL", "gemini-3.8-flash")]
     for i in range(1, 10):
         if "generativelanguage.googleapis.com" in media.env(f"LLM_{i}_URL"):
@@ -104,7 +139,10 @@ def look(parts: list, timeout: int = 90, tries: int = 2) -> dict:
         except Exception as e:
             print(f"[studio] {model} could not look: {type(e).__name__}: {str(e)[:150]}")
             last = e
-    raise last
+    try:
+        return _with_others(parts, timeout)
+    except Exception:
+        raise last
 
 
 def _fal(endpoint: str, body: dict, minutes: int = 20) -> dict:

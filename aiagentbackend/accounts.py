@@ -66,10 +66,6 @@ def admin_id_of(user: dict) -> int | None:
     return user.get("adminid") if user.get("kind") == "admin" and not is_super(user) else None
 
 
-def super_id_of(user: dict) -> int | None:
-    return user.get("superadminid") if is_super(user) else None
-
-
 def load_account(conn, kind: str, account_id: int) -> dict | None:
     """kind is 'user', 'admin' or 'superadmin'. Only active accounts are returned."""
     if kind == "superadmin":
@@ -111,14 +107,6 @@ def users_scope(user: dict, alias: str = "u") -> tuple[str, list]:
     if aid is None:
         return "TRUE", []
     return f"{alias}.adminid = %s", [aid]
-
-
-def owner_scope(user: dict, column: str) -> tuple[str, list]:
-    """SQL condition for any table with a user id column (content_jobs.owner_id, payments.user_id ...)."""
-    aid = admin_id_of(user)
-    if aid is None:
-        return "TRUE", []
-    return f"{column} IN (SELECT userid FROM users WHERE adminid = %s)", [aid]
 
 
 def can_manage_user(conn, user: dict, userid: int) -> bool:

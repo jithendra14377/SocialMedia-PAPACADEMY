@@ -2,14 +2,14 @@
 
 .env
   HF_TOKEN            the key (a token with the permission "Make calls to Inference Providers")
-  HF_IMAGE_MODEL      the picture model that is used first, for example ideogram-ai/ideogram-4-fp8
+  HF_IMAGE_MODEL      the picture model that Auto may use here, for example ideogram-ai/ideogram-4-fp8
   HF_IMAGE_PROVIDER   fal-ai or wavespeed (empty = the first one that has the model)
-  HF_VIDEO_MODEL      the video model that is used first, for example MiniMaxAI/MiniMax-H3
+  HF_VIDEO_MODEL      the video model that Auto may use here, for example MiniMaxAI/MiniMax-H3
   HF_VIDEO_PROVIDER   fal-ai or wavespeed
 
 Any other model of huggingface.co that one of the two providers has works too: only its name is needed.
 Without HF_IMAGE_MODEL / HF_VIDEO_MODEL nothing is used by itself: the models can only be picked in Advanced options.
-Hugging Face charges the price of the provider, so Agnes AI and Cloudflare stay as the free backups.
+Hugging Face charges the price of the provider and gives almost no free amount, so Auto asks it last, after the free services and fal.ai.
 """
 import base64
 import json
@@ -53,15 +53,7 @@ VIDEOS = [
      "clip": 15, "min": 5, "audio": True, "multi": True, "still": True, "extra": {"resolution": "768P", "prompt_expansion_mode": "fast"},
      "words": "minimax/h3/text-to-video", "label": "MiniMax H3", "note": "Hugging Face · known for picture to video, films a script of up to 15 s with its own sound"},
 ]
-# Older models: still possible, but the free services make better results, so these are only a last backup.
-OLD = {"black-forest-labs/flux.1-schnell", "lightricks/ltx-video", "lightricks/ltx-video-0.9.7-distilled", "lightricks/ltx-video-0.9.8-13b-distilled",
-       "wan-ai/wan2.1-t2v-14b", "wan-ai/wan2.1-t2v-1.3b", "wan-ai/wan2.2-ti2v-5b", "stabilityai/stable-diffusion-xl-base-1.0"}
-
-# MiniMax H3 is strongest when it moves a finished picture. Our videos are made from words, so it only helps when the others cannot.
-BEHIND = {"minimaxai/minimax-h3"}
-
-FIRST = {"image": [], "video": []}       # the model from .env, used before the free services
-LAST = {"image": [], "video": []}        # the same, when it is an older model
+LAST = {"image": [], "video": []}        # tried by Auto after the free and the other paid services, because the credits here are used up fast
 
 
 def ready() -> bool:
@@ -74,7 +66,7 @@ def register() -> None:
         rows[:] = [m for m in rows if m["provider"] != "huggingface"]
         for k in [k for k in by_id if k.startswith("huggingface:")]:
             del by_id[k]
-        FIRST[kind], LAST[kind] = [], []
+        LAST[kind] = []
         new = [{**m, "provider": "huggingface"} for m in mine]
         name = media.env(f"HF_{kind.upper()}_MODEL").strip("\"'/ ")
         if re.fullmatch(r"[\w.-]+/[\w.-]+", name):
@@ -88,13 +80,12 @@ def register() -> None:
                 new.insert(0, m)
             if via in PROVIDERS and via != m["via"]:
                 m.update(via=via, path="")
-            (LAST if name.lower() in OLD | BEHIND else FIRST)[kind].append(m["id"])
-            if kind == "video" and name.lower() in BEHIND:           # the token is there, so the text-to-video model goes before it
-                LAST[kind].insert(0, "huggingface:wan-2.2")
+            # the cheapest good picture model and the model made for text to video go before the one from .env
+            LAST[kind] = list(dict.fromkeys(["huggingface:krea-2-turbo" if kind == "image" else "huggingface:wan-2.2", m["id"]]))
         elif name:
             print(f"[media] HF_{kind.upper()}_MODEL in .env must look like owner/model")
-        # on top of the list when .env names one, else after the free ones (the picture video stays last)
-        at = 0 if FIRST[kind] else next((i for i, m in enumerate(rows) if m["provider"] == "slideshow"), len(rows))
+        # after the free ones (the picture video stays last)
+        at = next((i for i, m in enumerate(rows) if m["provider"] == "slideshow"), len(rows))
         rows[at:at] = new
         by_id.update({m["id"]: m for m in new})
 

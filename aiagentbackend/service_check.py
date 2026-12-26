@@ -15,6 +15,7 @@ from pathlib import Path
 
 import httpx
 
+import brain
 import media
 import more_models
 import run_control
@@ -23,6 +24,12 @@ FOLDER = Path(__file__).parent / "storage" / "_check"
 LOG = Path(__file__).parent / "storage" / "logs" / "services.log"
 PROMPT = ("A street vendor in an Indian market throws dough high into the air, catches it and slaps it on a hot iron plate, steam rises, "
           "the evening crowd walks past behind him, close view from the side.")
+# Where the owner makes the key of a service that is not switched on yet
+WHERE = {
+    "openai": "https://platform.openai.com/api-keys", "fal": "https://fal.ai/dashboard/keys", "agnes": "https://platform.agnes-ai.com",
+    "alibaba": "https://modelstudio.console.alibabacloud.com/ap-southeast-1/settings/api-key", "cloudflare": "https://dash.cloudflare.com", "huggingface": "https://huggingface.co/settings/tokens",
+    "ltx": "https://huggingface.co/settings/tokens",
+}
 _state: dict[str, dict] = {}
 _lock = threading.Lock()
 
@@ -35,7 +42,7 @@ def _ask(provider: str) -> tuple[int, str]:
             r = c.get(media.AGNES + "/v1/models", headers=bearer("AGNES_API_KEY"))
         elif provider == "cloudflare":
             r = c.get(f"https://api.cloudflare.com/client/v4/accounts/{media.env('CF_ACCOUNT_ID')}/ai/models/search?per_page=1", headers=bearer("CF_API_TOKEN"))
-        elif provider == "huggingface":
+        elif provider in ("huggingface", "ltx"):
             r = c.get("https://huggingface.co/api/whoami-v2", headers=bearer("HF_TOKEN"))
         elif provider == "fal":            # a request without words is refused by the model and not charged; a wrong key or an empty account is refused before that
             r = c.post("https://fal.run/fal-ai/z-image/turbo", headers={"Authorization": f"Key {media.env('FAL_KEY')}", **media.UA}, json={})
@@ -58,13 +65,16 @@ def _ask(provider: str) -> tuple[int, str]:
 def _key(provider: str) -> dict:
     name = media.SERVICE.get(provider, provider)
     rows = [m for m in media.IMAGE_MODELS + media.VIDEO_MODELS if m["provider"] == provider]
-    base = {"provider": provider, "name": name, "makes": sorted({"video" if m in media.VIDEO_MODELS else "picture" for m in rows}), "needs": media.NEEDS.get(provider, "")}
+    base = {"provider": provider, "name": name, "makes": sorted({"video" if m in media.VIDEO_MODELS else "picture" for m in rows}), "needs": media.missing(provider),
+            "where": WHERE.get(provider, "")}
     ready = media.provider_ready(provider)
     if provider == "google" and not ready:
         import studio_tools
         ready = False if not studio_tools.gemini_key() else None
         if ready is None:
             return {**base, "state": "off", "text": "The key is there. Google charges for videos, so they stay off until GEMINI_PAID=1 is in .env."}
+    if not ready and provider == "pexels":
+        return {**base, "state": "off", "text": "Not needed. Pexels gives out no new keys at the moment. If you have an old one, put it into PEXELS_API_KEY in the .env file of the backend."}
     if not ready:
         return {**base, "state": "off", "text": f"Not switched on. Add {base['needs']} to the .env file of the backend."}
     try:
@@ -72,6 +82,8 @@ def _key(provider: str) -> dict:
     except httpx.HTTPError as e:
         return {**base, "state": "bad", "text": f"{name} could not be reached from this computer ({type(e).__name__})."}
     if code == 200:
+        if provider == "ltx":
+            return {**base, "state": "ok", "text": "The Hugging Face token is accepted. LTX makes free videos with it, a few every day. Press Test on LTX 2.3 to make one."}
         if provider == "huggingface":
             return {**base, "state": "ok", "text": "The token is accepted. Pictures and videos there use up credits, press Test on a model to see if some are left."}
         return {**base, "state": "ok", "text": "The key is accepted."}
@@ -81,11 +93,30 @@ def _key(provider: str) -> dict:
     return {**base, "state": "busy", "text": f"{name} is busy right now (HTTP {code})."}
 
 
+def _brain(b: dict) -> dict:
+    """Asks a text brain for its list of models. That is free and shows whether the key is accepted."""
+    base = {"provider": f"brain:{b['idx']}", "name": brain.name_of(b["url"]), "makes": ["text brain"], "needs": ""}
+    try:
+        brain.client(b, 20, 0).api.models.list()
+        return {**base, "state": "ok", "text": f"The key is accepted. Model: {', '.join(b['models'])}."}
+    except Exception as e:
+        code = getattr(e, "status_code", None)
+        if code in (401, 403):
+            return {**base, "state": "bad", "text": f"{base['name']} refused the key. Make a new one and put it into .env."}
+        if code == 402:
+            return {**base, "state": "bad", "text": f"The credits at {base['name']} are used up."}
+        return {**base, "state": "busy", "text": f"{base['name']} gave no clear answer ({'HTTP ' + str(code) if code else type(e).__name__}). Try again in a moment."}
+
+
 def keys() -> list[dict]:
     media.wake()                 # the owner may have added credits just now
     names = list(dict.fromkeys(m["provider"] for m in media.VIDEO_MODELS + media.IMAGE_MODELS if m["provider"] != "slideshow"))
-    with ThreadPoolExecutor(6) as pool:
-        return list(pool.map(_key, names))
+    with ThreadPoolExecutor(8) as pool:
+        brains, makers = pool.map(_brain, brain.configured()), pool.map(_key, names)
+        wrong = [{"provider": f"brain-problem:{i}", "name": "Text brain", "makes": [], "needs": "", "state": "bad", "text": text} for i, text in enumerate(brain.problems())]
+        missing = [{"provider": f"brain:{idx}", "name": name, "makes": ["text brain"], "needs": key, "state": "off", "where": WHERE.get(idx, ""),
+                    "text": f"Not switched on. Add {key} to the .env file of the backend."} for idx, name, key, *_ in brain.NAMED if not media.env(key)]
+        return [*brains, *missing, *wrong, *makers]
 
 
 def model(model_id: str):

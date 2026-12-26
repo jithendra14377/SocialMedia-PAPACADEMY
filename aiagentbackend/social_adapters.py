@@ -11,11 +11,14 @@ from pathlib import Path
 from urllib.parse import quote
 
 import httpx
+from PIL import Image
 
-from social_oauth import check, env, graph_version, public_media_url
+import fit_media
+from social_oauth import Busy, again, check, env, graph_version, public_media_url
 
 TIMEOUT = httpx.Timeout(300, connect=30)
 CAPTION_LIMITS = {"x": 280, "instagram": 2200, "linkedin": 2500, "facebook": 5000, "youtube": 4900}
+TAG_LIMITS = {"instagram": 5, "facebook": 3, "linkedin": 3, "x": 2, "youtube": 10}      # Instagram refuses more than 5 since December 2025; on the others few exact ones work better
 
 
 def _mime(path: Path) -> str:
@@ -41,8 +44,11 @@ class Post:
             text = (self.job.get("description") or "").strip()
         have = {t.lower() for t in re.findall(r"#\w+", text)}
         tags = [t for t in (self.job.get("hashtags") or []) if t.lower() not in have]
-        if platform == "instagram":
-            tags = tags[:max(0, 30 - len(have))]  # Instagram allows at most 30 hashtags
+        most = TAG_LIMITS.get(platform, 10)
+        if platform == "instagram" and len(re.findall(r"#\w+", text)) > most:
+            n = iter(range(1000))
+            text = re.sub(r"[ \t]*#\w+", lambda m: m.group(0) if next(n) < most else "", text).strip()
+        tags = tags[:max(0, most - len(have))]
         limit = CAPTION_LIMITS.get(platform, 2200)
         sep = "\n\n"
         for t in tags:
@@ -56,7 +62,7 @@ class Post:
 def _wait(get_state, done, failed, what: str, seconds: int = 300, every: int = 5):
     end = time.time() + seconds
     while time.time() < end:
-        st = get_state()
+        st = again(get_state)
         if st in done:
             return
         if st in failed:
@@ -84,10 +90,9 @@ def post_facebook(p: Post) -> str:
         if p.images:
             ids = []
             for _, path in p.images[:10]:
-                with open(path, "rb") as f:
-                    ids.append(check(h.post(f"{g}/{page}/photos",
-                                            data={"published": "false", "access_token": p.token},
-                                            files={"source": (path.name, f, _mime(path))})).json()["id"])
+                data = path.read_bytes()
+                ids.append(again(lambda: check(h.post(f"{g}/{page}/photos", data={"published": "false", "access_token": p.token},
+                                                      files={"source": (path.name, data, _mime(path))}))).json()["id"])
             data = {"message": text, "access_token": p.token}
             for i, mid in enumerate(ids):
                 data[f"attached_media[{i}]"] = f'{{"media_fbid":"{mid}"}}'
@@ -103,22 +108,34 @@ def post_instagram(p: Post) -> str:
     caption = p.caption("instagram")[:2200]
     with httpx.Client(timeout=TIMEOUT) as h:
         def container(**params) -> str:
-            cid = check(h.post(f"{g}/{ig}/media", data={**params, "access_token": tok})).json()["id"]
+            cid = again(lambda: check(h.post(f"{g}/{ig}/media", data={**params, "access_token": tok}))).json()["id"]
             _wait(lambda: check(h.get(f"{g}/{cid}", params={"fields": "status_code", "access_token": tok}))
                   .json().get("status_code"), {"FINISHED"}, {"ERROR", "EXPIRED"}, "Instagram media",
                   seconds=300, every=5)
             return cid
 
         if p.video:
-            cid = container(media_type="REELS", video_url=public_media_url(p.video[0]), caption=caption)
+            cid = container(media_type="REELS", video_url=public_media_url(*p.video), caption=caption, share_to_feed="true")
         elif len(p.images) >= 2:
-            kids = [container(image_url=public_media_url(aid), is_carousel_item="true") for aid, _ in p.images[:10]]
+            kids = [container(image_url=public_media_url(*x), is_carousel_item="true") for x in p.images[:10]]
             cid = container(media_type="CAROUSEL", children=",".join(kids), caption=caption)
         elif p.images:
-            cid = container(image_url=public_media_url(p.images[0][0]), caption=caption)
+            cid = container(image_url=public_media_url(*p.images[0]), caption=caption)
         else:
             raise Skip("Instagram needs an image or a video.")
-        return check(h.post(f"{g}/{ig}/media_publish", data={"creation_id": cid, "access_token": tok})).json()["id"]
+        for n in range(3):
+            try:
+                return check(h.post(f"{g}/{ig}/media_publish", data={"creation_id": cid, "access_token": tok})).json()["id"]
+            except (Busy, RuntimeError, httpx.TransportError) as e:
+                # No clear answer: ask Instagram whether the post is out, so it is never lost and never posted twice
+                st = again(lambda: check(h.get(f"{g}/{cid}", params={"fields": "status_code", "access_token": tok}))).json().get("status_code")
+                if st == "PUBLISHED":
+                    new = check(h.get(f"{g}/{ig}/media", params={"fields": "id", "limit": 1, "access_token": tok})).json().get("data") or [{}]
+                    return new[0].get("id") or cid
+                waiting = isinstance(e, (Busy, httpx.TransportError)) or re.search(r"not (?:ready|available)|media id is not", str(e), re.I)
+                if n == 2 or not waiting:
+                    raise
+                time.sleep(8 * (n + 1))
 
 
 # ---------------- YouTube ----------------
@@ -126,7 +143,7 @@ SLIDE_SECONDS = 3  # each image is shown this long in the slideshow Short
 
 
 def make_slideshow(images: list) -> Path:
-    """Turn the post's images into a vertical 1080x1920 Short: each image ~3 s on a blurred background,
+    """Turn the post's images into a vertical 1080x1920 Short: each image ~3 s on a plain background in its own edge colour,
     with a fade between images and a silent audio track. Saved next to the images and reused on retries."""
     ffmpeg = os.environ.get("FFMPEG_PATH") or shutil.which("ffmpeg")
     if not ffmpeg:
@@ -141,21 +158,43 @@ def make_slideshow(images: list) -> Path:
         cmd += ["-loop", "1", "-t", str(d), "-i", str(pic)]
     cmd += ["-f", "lavfi", "-t", str(n * d), "-i", "anullsrc=channel_layout=stereo:sample_rate=44100"]
     parts = []
-    for i in range(n):
+    for i, pic in enumerate(pics):
+        with Image.open(pic) as img:
+            colour = "0x%02x%02x%02x" % fit_media.edge_colour(img.convert("RGB"))
         parts.append(
-            f"[{i}:v]split[b{i}][f{i}];"
-            f"[b{i}]scale=1080:1920:force_original_aspect_ratio=increase,crop=1080:1920,boxblur=24:2[bg{i}];"
-            f"[f{i}]scale=1080:1920:force_original_aspect_ratio=decrease[fg{i}];"
-            f"[bg{i}][fg{i}]overlay=(W-w)/2:(H-h)/2,fps=25,setsar=1,format=yuv420p,"
+            f"[{i}:v]scale=1080:1920:force_original_aspect_ratio=decrease:flags=lanczos,pad=1080:1920:(ow-iw)/2:(oh-ih)/2:color={colour},fps=25,setsar=1,format=yuv420p,"
             f"fade=t=in:st=0:d=0.4,fade=t=out:st={d - 0.4}:d=0.4[v{i}]")
     graph = ";".join(parts) + ";" + "".join(f"[v{i}]" for i in range(n)) + f"concat=n={n}:v=1:a=0[v]"
     cmd += ["-filter_complex", graph, "-map", "[v]", "-map", f"{n}:a",
-            "-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "aac", "-shortest", "-movflags", "+faststart", str(out)]
+            "-c:v", "libx264", "-preset", "veryfast", "-crf", "18", "-pix_fmt", "yuv420p", "-c:a", "aac", "-shortest", "-movflags", "+faststart", str(out)]
     proc = subprocess.run(cmd, capture_output=True, text=True, timeout=300)
     if proc.returncode != 0 or not out.is_file():
         out.unlink(missing_ok=True)
         raise RuntimeError("Could not build the YouTube slideshow: " + proc.stderr[-200:])
     return out
+
+
+def _upload(h, url: str, data: bytes) -> str:
+    """Sends the video. When the line breaks, YouTube is asked how much arrived and the rest follows, so there is never a second copy."""
+    done, size = 0, len(data)
+    for n in range(5):
+        try:
+            head = {"Content-Type": "video/mp4", **({"Content-Range": f"bytes {done}-{size - 1}/{size}"} if done else {})}
+            r = h.put(url, content=data[done:], headers=head)
+            if r.status_code != 308:
+                return check(r).json()["id"]
+        except (Busy, httpx.TransportError):
+            if n == 4:
+                raise
+        time.sleep(3 * (n + 1))
+        r = again(lambda: h.put(url, headers={"Content-Range": f"bytes */{size}"}))
+        if r.status_code in (200, 201):
+            return r.json()["id"]
+        if r.status_code != 308:
+            check(r)
+        got = re.search(r"-(\d+)$", r.headers.get("Range", ""))
+        done = int(got.group(1)) + 1 if got else 0
+    raise Busy("The line to YouTube broke several times.")
 
 
 def post_youtube(p: Post):
@@ -178,13 +217,11 @@ def post_youtube(p: Post):
     }
     size = path.stat().st_size
     with httpx.Client(timeout=TIMEOUT) as h:
-        start = check(h.post(
+        start = again(lambda: check(h.post(
             "https://www.googleapis.com/upload/youtube/v3/videos?uploadType=resumable&part=snippet,status",
             json=meta, headers={"Authorization": f"Bearer {p.token}", "X-Upload-Content-Type": "video/mp4",
-                                "X-Upload-Content-Length": str(size)}))
-        with open(path, "rb") as f:
-            r = check(h.put(start.headers["Location"], content=f.read(), headers={"Content-Type": "video/mp4"}))
-        vid = r.json()["id"]
+                                "X-Upload-Content-Length": str(size)})))
+        vid = _upload(h, start.headers["Location"], path.read_bytes())
     return (vid, "Posted as a slideshow Short made from the images.") if slideshow else vid
 
 
@@ -223,8 +260,8 @@ def post_linkedin(p: Post) -> str:
                 "owner": owner, "fileSizeBytes": len(data), "uploadCaptions": False, "uploadThumbnail": False}})).json()["value"]
             etags = []
             for part in v["uploadInstructions"]:
-                r = check(h.put(part["uploadUrl"], content=data[part["firstByte"]:part["lastByte"] + 1],
-                                headers={"Content-Type": "application/octet-stream"}))
+                r = again(lambda: check(h.put(part["uploadUrl"], content=data[part["firstByte"]:part["lastByte"] + 1],
+                                              headers={"Content-Type": "application/octet-stream"})))
                 etags.append(r.headers.get("etag", "").strip('"'))
             check(h.post(f"{api}/videos?action=finalizeUpload", headers=hdr, json={"finalizeUploadRequest": {
                 "video": v["video"], "uploadToken": v.get("uploadToken", ""), "uploadedPartIds": etags}}))
@@ -233,9 +270,9 @@ def post_linkedin(p: Post) -> str:
         elif p.images:
             urns = []
             for _, path in p.images[:20]:
-                i = check(h.post(f"{api}/images?action=initializeUpload", headers=hdr,
-                                 json={"initializeUploadRequest": {"owner": owner}})).json()["value"]
-                check(h.put(i["uploadUrl"], content=path.read_bytes(), headers={"Authorization": f"Bearer {p.token}"}))
+                i = again(lambda: check(h.post(f"{api}/images?action=initializeUpload", headers=hdr,
+                                               json={"initializeUploadRequest": {"owner": owner}}))).json()["value"]
+                again(lambda: check(h.put(i["uploadUrl"], content=path.read_bytes(), headers={"Authorization": f"Bearer {p.token}"})))
                 urns.append(i["image"])
             for u in urns:
                 ready("images", u)
@@ -266,8 +303,8 @@ def post_x(p: Post) -> str:
                 "media_type": "video/mp4", "total_bytes": len(data), "media_category": "tweet_video"})).json()["data"]["id"]
             step = 4 * 1024 * 1024
             for n, i in enumerate(range(0, len(data), step)):
-                check(h.post(f"{api}/media/upload/{mid}/append", headers=auth, data={"segment_index": str(n)},
-                             files={"media": ("chunk", data[i:i + step], "application/octet-stream")}))
+                again(lambda: check(h.post(f"{api}/media/upload/{mid}/append", headers=auth, data={"segment_index": str(n)},
+                                           files={"media": ("chunk", data[i:i + step], "application/octet-stream")})))
             fin = check(h.post(f"{api}/media/upload/{mid}/finalize", headers=auth)).json().get("data", {})
             if fin.get("processing_info"):
                 _wait(lambda: (check(h.get(f"{api}/media/upload", headers=auth,

@@ -135,7 +135,7 @@ def score(brands: list[dict], job: dict) -> list[tuple[int, dict, list[str]]]:
 def ask_brain(brands: list[dict], job: dict) -> list[int]:
     """Tie-breaker: ask the AI brain (the same free text models the agent uses). Returns [] when unsure."""
     try:
-        from openai import OpenAI
+        import brain
         from agent import awake_brains, tired
         lst = "\n".join(f'{b["id"]}: {b["name"]} ({CONTENT_TYPES.get(b["category"], {}).get("label", b["category"])}'
                         + (f'; keywords: {b["keywords"]}' if b["keywords"] else "") + ")" for b in brands)
@@ -147,7 +147,7 @@ def ask_brain(brands: list[dict], job: dict) -> list[int]:
         for b in awake_brains():
             for m in b["models"][:1]:
                 try:
-                    c = OpenAI(api_key=b["key"], base_url=b["url"], timeout=25.0, max_retries=0)
+                    c = brain.client(b, 25.0)
                     r = c.chat.completions.create(model=m, messages=[{"role": "user", "content": msg}], temperature=0)
                     found = re.search(r"\{.*\}", r.choices[0].message.content or "", re.S)
                     ids = json.loads(found.group(0)).get("ids", []) if found else []

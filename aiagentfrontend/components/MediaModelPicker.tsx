@@ -9,6 +9,7 @@ type Catalog = { image: MediaModel[]; video: MediaModel[]; limits: { images: num
 const PROVIDER: Record<string, { letter: string; name: string; cls: string }> = {
   cloudflare: { letter: "CF", name: "Cloudflare", cls: "bg-orange-500/20 text-orange-300" },
   huggingface: { letter: "HF", name: "Hugging Face", cls: "bg-yellow-500/20 text-yellow-200" },
+  ltx: { letter: "LTX", name: "LTX", cls: "bg-teal-500/20 text-teal-200" },
   agnes: { letter: "A", name: "Agnes AI", cls: "bg-sky-500/20 text-sky-300" },
   pexels: { letter: "P", name: "Pexels", cls: "bg-emerald-500/20 text-emerald-200" },
   google: { letter: "G", name: "Google", cls: "bg-blue-500/20 text-blue-200" },

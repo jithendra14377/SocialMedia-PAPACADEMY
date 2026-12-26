@@ -47,10 +47,10 @@ export default function SupportAdminPage() {
           <Download className="h-4 w-4" /> Export</button>} />
       <ErrorNote text={error} />
       <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3 2xl:grid-cols-6">
-        <Kpi icon={Inbox} label="Total Tickets" value={num(d.kpi.total)} delta={d.kpi.total_delta} spark={d.trend} />
-        <Kpi icon={LifeBuoy} label="Open" value={num(d.kpi.open)} color={PAP.amber} sub={<span className="text-xs text-violet-200/65">Waiting for a reply</span>} />
-        <Kpi icon={Clock} label="In Progress" value={num(d.kpi.in_progress)} color={PAP.blue} sub={<span className="text-xs text-violet-200/65">Being worked on</span>} />
-        <Kpi icon={CheckCircle2} label="Resolved (30 days)" value={num(d.kpi.resolved)} delta={d.kpi.resolved_delta} color={PAP.green} />
+        <Kpi icon={Inbox} label="Total Tickets" onClick={() => { setTab("all"); setStatus(""); setPage(1); }} value={num(d.kpi.total)} delta={d.kpi.total_delta} spark={d.trend} />
+        <Kpi icon={LifeBuoy} label="Open" onClick={() => { setStatus("open"); setPage(1); }} value={num(d.kpi.open)} color={PAP.amber} sub={<span className="text-xs text-violet-200/65">Waiting for a reply</span>} />
+        <Kpi icon={Clock} label="In Progress" onClick={() => { setStatus("in_progress"); setPage(1); }} value={num(d.kpi.in_progress)} color={PAP.blue} sub={<span className="text-xs text-violet-200/65">Being worked on</span>} />
+        <Kpi icon={CheckCircle2} label="Resolved (30 days)" onClick={() => { setStatus("resolved"); setPage(1); }} value={num(d.kpi.resolved)} delta={d.kpi.resolved_delta} color={PAP.green} />
         <Kpi icon={Timer} label="Avg. Resolution Time" value={duration(d.kpi.avg_resolution_seconds)} delta={d.kpi.resolution_delta} invert color={PAP.mint} />
         <Kpi icon={Smile} label="Customer Satisfaction" value={d.kpi.csat == null ? "—" : `${d.kpi.csat}/5`} delta={d.kpi.csat_delta} color={PAP.gold}
           sub={d.kpi.csat == null ? <span className="text-xs text-violet-200/65">No ratings yet</span> : undefined} />

@@ -3,11 +3,12 @@
 // sign-up rules, password rules, session length, login attempts, SMTP, uploads, maintenance mode and rate limit.
 import { useEffect, useState } from "react";
 import {
-  Activity, Archive, Database, Download, Globe, HardDrive, Lock, Mail, Save, Send, Settings, ShieldCheck, SlidersHorizontal, Users,
+  Activity, Archive, Database, Download, Globe, HardDrive, Lock, Mail, Save, Send, Settings, ShieldCheck, SlidersHorizontal, Trash2, Users,
 } from "lucide-react";
 import {
   Badge, Empty, ErrorNote, Loading, PageHeader, Panel, Toggle, bytes, dateText, send, title, useApi, useFlash,
 } from "@/components/admin/kit";
+import { Dialog } from "@/components/Dialog";
  
 type Sys = {
   general: { platform_description: string; platform_url: string; default_theme: string };
@@ -23,6 +24,7 @@ type Data = {
   env: { token_key: boolean; smtp_env: boolean; email_ready: boolean; publish_mode: string };
   health: { name: string; ok: boolean; note: string }[];
   backups: { name: string; bytes: number; created_at: string }[];
+  media: { files: number; bytes: number; images: number; videos: number };
 };
 const SECTIONS = [
   { key: "general", label: "General", Icon: Settings }, { key: "security", label: "Security", Icon: Lock },
@@ -50,6 +52,8 @@ export default function SettingsPage() {
   const [smtpPw, setSmtpPw] = useState("");
   const [testTo, setTestTo] = useState("");
   const [busy, setBusy] = useState(false);
+  const [fresh, setFresh] = useState(false);
+  const [typed, setTyped] = useState("");
   const [dirty, setDirty] = useState(false);
   useEffect(() => { if (d && !dirty) { setS(d.system); setWs(d.workspace); } }, [d, dirty]);
  
@@ -75,6 +79,13 @@ export default function SettingsPage() {
     setBusy(true);
     try { await send("/admin/backups", "POST"); await reload(); flash.ok("Backup created."); } catch (e) { flash.fail(e); } finally { setBusy(false); }
   }
+  async function startFresh() {
+    setBusy(true);
+    try {
+      const r = await send<{ posts: number; images: number; videos: number }>("/admin/system-settings/start-fresh", "POST", { confirm: typed });
+      setFresh(false); await reload(); flash.ok(`Deleted ${r.posts} posts, ${r.images} pictures and ${r.videos} videos. The next post is POST-100001.`);
+    } catch (e) { setFresh(false); flash.fail(e); } finally { setBusy(false); }
+  }
   async function testMail() {
     setBusy(true);
     try { await send("/admin/system-settings/test-email", "POST", { to: testTo }); flash.ok(`Test email sent to ${testTo}.`); } catch (e) { flash.fail(e); } finally { setBusy(false); }
@@ -87,6 +98,17 @@ export default function SettingsPage() {
       <PageHeader title="System Settings" subtitle="Platform-wide settings. Changes apply within a few seconds."
         actions={<button type="button" disabled={busy || !dirty} onClick={save} className="sf-btn inline-flex h-10 items-center gap-2 px-4 text-sm"><Save className="h-4 w-4" /> Save Changes</button>} />
       <ErrorNote text={error} />
+      {fresh && (
+        <Dialog title="Delete all posts?" onClose={() => setFresh(false)}>
+          <p className="text-sm">This deletes {d.media.images} pictures, {d.media.videos} videos and every post of every user, with their reports and used credits. It cannot be undone. Posts that are already on Instagram, YouTube and the other platforms stay there.</p>
+          <label className="mt-4 block text-sm">Type <b>DELETE ALL</b> to confirm
+            <input className="sf-input mt-1 w-full" autoFocus value={typed} onChange={(e) => setTyped(e.target.value)} /></label>
+          <div className="mt-4 flex justify-end gap-2">
+            <button type="button" onClick={() => setFresh(false)} className="sf-btn-ghost h-10 px-4 text-sm">Cancel</button>
+            <button type="button" disabled={busy || typed.trim() !== "DELETE ALL"} onClick={startFresh} style={{ color: "#fff" }} className="h-10 rounded-xl bg-red-600 px-4 text-sm font-semibold disabled:opacity-40">Delete everything</button>
+          </div>
+        </Dialog>
+      )}
       <div className="grid gap-4 xl:grid-cols-[220px_1fr_320px]">
         <nav className="sf-panel flex flex-row gap-1 overflow-x-auto p-2 xl:flex-col">
           {SECTIONS.map(({ key, label, Icon }) => (
@@ -132,6 +154,9 @@ export default function SettingsPage() {
           {sec === "storage" && (<>
             <Row label="Total storage quota (GB)" hint="Shown on Usage & Quotas; alerts start at 80%."><input className="sf-input w-28" type="number" min={1} value={s.storage.total_quota_gb} onChange={(e) => set("storage", { total_quota_gb: Number(e.target.value) })} /></Row>
             <Row label="Allow file uploads" hint="When off, users cannot attach files to new content."><Toggle checked={s.storage.allow_uploads} onChange={(v) => set("storage", { allow_uploads: v })} label="Allow uploads" /></Row>
+            <Row label="Pictures and videos in the database" hint="Every new picture, video and attachment is saved in the database table media_files."><span className="text-sm">{d.media.images} pictures, {d.media.videos} videos, {bytes(d.media.bytes)}</span></Row>
+            <Row label="Start fresh" hint="Deletes every post, picture and video of all users. The next post gets the ID POST-100001. Accounts, businesses, plans, connected platforms and settings stay.">
+              <button type="button" onClick={() => { setTyped(""); setFresh(true); }} className="inline-flex h-10 items-center gap-2 rounded-xl border border-red-400/50 bg-red-500/15 px-4 text-sm font-semibold text-red-200 hover:bg-red-500/25"><Trash2 className="h-4 w-4" /> Delete all posts</button></Row>
           </>)}
           {sec === "advanced" && (<>
             <Row label="Maintenance mode" hint="Users see a maintenance message. Admins keep full access."><Toggle checked={s.advanced.maintenance_mode} onChange={(v) => set("advanced", { maintenance_mode: v })} label="Maintenance mode" /></Row>
@@ -157,7 +182,7 @@ export default function SettingsPage() {
                 </li>
               ))}</ul>
             )}
-            <p className="mt-3 flex gap-2 text-xs text-violet-200/60"><ShieldCheck className="h-4 w-4 shrink-0" /> A JSON copy of every table. Passwords stay hashed. Keep the file private.</p>
+            <p className="mt-3 flex gap-2 text-xs text-violet-200/60"><ShieldCheck className="h-4 w-4 shrink-0" /> A JSON copy of every table without the pictures and videos. For a full copy use pg_dump. Passwords stay hashed. Keep the file private.</p>
           </Panel>
           <Panel title={<span className="flex items-center gap-2"><Globe className="h-4 w-4" /> Email</span>}>
             <Badge tone={d.env.email_ready ? "green" : "amber"}>{d.env.email_ready ? "Ready" : "Not set up"}</Badge>

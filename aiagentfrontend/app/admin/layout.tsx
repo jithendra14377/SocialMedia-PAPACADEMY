@@ -10,7 +10,7 @@ import { LogoMark } from "@/components/LogoMark";
 import { ThemeToggle } from "@/components/ThemeToggle";
 import { LockedTab, type AccessTab } from "@/components/LockedTab";
 import { SwitchPortalButton } from "@/components/SwitchPortal";
-import { api } from "@/lib/api";
+import { api, whoAmI } from "@/lib/api";
 import { initials, timeAgo } from "@/lib/format";
 
 type Me = { name: string; email: string; role?: string; admin_role?: string; company?: string; has_user?: boolean };
@@ -62,13 +62,11 @@ export default function AdminLayout({ children }: { children: React.ReactNode })
   useEffect(() => { pathRef.current = pathname; }, [pathname]);
 
   useEffect(() => {
-    api<Me>("/auth/me")
-      .then((u) => {
+    return whoAmI<Me>((u) => {
         // Client admins and the Super Admin (who may open every tab and sees all admins' data) use this portal.
         if (u.role === "super_admin") setMe(u);
         else router.replace("/app/dashboard");
-      })
-      .catch(() => router.replace("/login"));
+      }, () => router.replace("/login"));
   }, [router]);
 
   const load = useCallback(async () => {
@@ -147,11 +145,11 @@ export default function AdminLayout({ children }: { children: React.ReactNode })
 
   return (
     <div className="sf-bg flex h-screen flex-col text-white">
-      <header className="sf-topbar flex items-center gap-4 px-5 py-2.5">
+      <header className="sf-topbar flex items-center gap-4 px-3 py-2.5 sm:px-5">
         <div className="flex items-center gap-3">
           <LogoMark size={44} />
           <div className="leading-tight">
-            <div className="text-xl font-bold">PAPACADEMY<span className="text-purple-400"> Social Media</span></div>
+            <div className="hidden text-xl font-bold sm:block">PAPACADEMY<span className="text-purple-400"> Social Media</span></div>
             <div className="hidden text-[11px] text-violet-200/70 sm:block">AI Social Media Agent Studio</div>
           </div>
         </div>
@@ -182,7 +180,7 @@ export default function AdminLayout({ children }: { children: React.ReactNode })
               {unread > 0 && <span aria-label="New notifications" className="absolute right-2 top-2 h-2.5 w-2.5 rounded-full bg-red-500 ring-2 ring-[#0b1a33]" />}
             </button>
             {bell && (
-              <div className="sf-panel absolute right-0 z-30 mt-2 max-h-[70vh] w-96 overflow-y-auto p-2 text-sm">
+              <div className="sf-panel absolute right-0 z-30 mt-2 max-h-[70vh] w-96 max-w-[80vw] overflow-y-auto p-2 text-sm">
                 <div className="flex items-center justify-between px-3 py-2">
                   <span className="font-semibold">Notifications</span>
                   {unread > 0 && <button type="button" onClick={readAll} className="text-xs text-violet-200/80 hover:text-white">Mark all as read</button>}

@@ -22,6 +22,9 @@ from psycopg.types.json import Jsonb
 from psycopg_pool import ConnectionPool
 from pydantic import BaseModel, Field
 from agent import IMAGE_MIME, PLATFORMS, USE_ATTACHED, brains, model_options, provider_name, settle
+import agent
+import brain
+import craft
 import media
 import media_store
 from media import IMAGE_BY_ID, VIDEO_BY_ID, media_model_options
@@ -37,10 +40,12 @@ import accounts
 import auth_extra
 import super_api
 import viral
+import viral_style
 import business
 import topics
 import daily
 import planner
+import publisher
 import reports
 import soundbank
 import studio_tools
@@ -178,7 +183,10 @@ async def platform_guard(request: Request, call_next):
                 pass
         if time.time() - _USAGE["flushed"] > 30:
             await asyncio.to_thread(_flush_usage)
-    return await call_next(request)
+    response = await call_next(request)
+    # The web server in front keeps lines open and now and then used one that uvicorn was just closing, which gave a random error 500
+    response.headers["Connection"] = "close"
+    return response
 
 
 DUMMY_HASH = bcrypt.hashpw(b"dummy-password", bcrypt.gensalt()).decode()
@@ -221,9 +229,14 @@ def read_token(token: str):
     try:
         sub = str(jwt.decode(token, SECRET, algorithms=["HS256"])["sub"])
         prefix, _, num = sub.partition(":")
-        return get_account(PREFIX_KIND[prefix], int(num))
-    except Exception:
+        kind, account_id = PREFIX_KIND[prefix], int(num)
+    except (jwt.PyJWTError, KeyError, ValueError):
         return None
+    try:
+        return get_account(kind, account_id)
+    except psycopg.Error as e:             # the database is busy or away for a moment: that is no reason to sign anybody out
+        print(f"[sign-in] the account could not be read: {type(e).__name__}")
+        raise HTTPException(503, "The server is busy. Please try again in a moment.")
 
 
 def current_user(request: Request):
@@ -535,22 +548,32 @@ def server_integrations():
     items = []
     for b in limits.all_brains():
         name = provider_name(b["url"])
-        env = ([f"LLM_{b['idx']}_KEY", f"LLM_{b['idx']}_URL", f"LLM_{b['idx']}_MODEL"] if b["idx"]
+        named = next(([n[2], n[3]] for n in brain.NAMED if n[0] == b["idx"]), None)
+        env = named or ([f"LLM_{b['idx']}_KEY", f"LLM_{b['idx']}_URL", f"LLM_{b['idx']}_MODEL"] if b["idx"]
                else ["LLM_API_KEY", "LLM_BASE_URL", "LLM_MODEL"])
         items.append({"key": f"brain-{b['idx']}", "name": name, "category": "ai", "status": "connected",
                       "description": "AI brain · " + ", ".join(b["models"][:2]), "env": env,
                       "key_label": f"{name} API Key"})
+    for idx, name, key, model, _, _ in brain.NAMED:
+        if not _set(key):
+            items.append({"key": f"brain-{idx}", "name": name, "category": "ai", "status": "not_connected", "description": "AI brain · writes the texts, scripts and "
+                          "picture descriptions", "env": [key, model], "key_label": f"{name} API Key"})
     items.append({"key": "cloudflare", "name": "Cloudflare Workers AI", "category": "ai",
                   "status": "connected" if _set("CF_ACCOUNT_ID", "CF_API_TOKEN") else "not_connected",
                   "description": "Free images every day · FLUX", "env": ["CF_ACCOUNT_ID", "CF_API_TOKEN"],
                   "key_label": "Cloudflare API Token"})
     items.append({"key": "huggingface", "name": "Hugging Face", "category": "ai", "status": "connected" if _set("HF_TOKEN") else "not_connected",
-                  "description": "Better picture and video models, paid with Hugging Face credits",
+                  "description": "Its token opens LTX 2.3, free real videos from text, used first. The other models there use up credits and come last",
                   "env": ["HF_TOKEN", "HF_IMAGE_MODEL", "HF_IMAGE_PROVIDER", "HF_VIDEO_MODEL", "HF_VIDEO_PROVIDER"], "key_label": "Hugging Face token"})
+    items.append({"key": "fal", "name": "fal.ai", "category": "ai", "status": "connected" if studio_tools.fal_ready() else "not_connected",
+                  "description": "The widest choice of picture, video and music models, paid for each one", "env": ["FAL_KEY"], "key_label": "fal.ai API key"})
     items.append({"key": "agnes", "name": "Agnes AI", "category": "ai", "status": "connected" if _set("AGNES_API_KEY") else "not_connected",
-                  "description": "Free real videos, and backup pictures", "env": ["AGNES_API_KEY"], "key_label": "Agnes AI API key"})
-    items.append({"key": "pexels", "name": "Pexels", "category": "ai", "status": "connected" if _set("PEXELS_API_KEY") else "not_connected",
-                  "description": "Free filmed clips, used when no AI video can be made", "env": ["PEXELS_API_KEY"], "key_label": "Pexels API key"})
+                  "description": "Free pictures and free real videos, used first", "env": ["AGNES_API_KEY"], "key_label": "Agnes AI API key"})
+    items.append({"key": "alibaba", "name": "Alibaba Cloud (Wan)", "category": "ai", "status": "connected" if _set("DASHSCOPE_API_KEY") else "not_connected",
+                  "description": "Pictures and real videos, a free amount for new accounts", "env": ["DASHSCOPE_API_KEY", "DASHSCOPE_URL"], "key_label": "Alibaba Cloud API key"})
+    if _set("PEXELS_API_KEY"):           # Pexels gives out no new keys at the moment, so it is only shown to those who have one
+        items.append({"key": "pexels", "name": "Pexels", "category": "ai", "status": "connected",
+                      "description": "Free filmed clips, used when no AI video can be made", "env": ["PEXELS_API_KEY"], "key_label": "Pexels API key"})
     items.append({"key": "postgres", "name": "PostgreSQL", "category": "storage", "status": "connected",
                   "description": "Database · users, content and history", "env": ["DATABASE_URL"]})
     items.append({"key": "files", "name": "Server file storage", "category": "storage", "status": "connected",
@@ -610,7 +633,7 @@ def agents_status(user=Depends(current_user)):
     return {
         "content": {"ready": bool(models), "detail": f"{len(models)} AI model{'s' if len(models) != 1 else ''} ready" if models else "No AI model key in .env"},
         "image": {"ready": bool(images), "detail": f"{images[0]['label']} ready" if images else "No image key in .env"},
-        "video": {"ready": bool(videos), "detail": f"{videos[0]['label']} ready" if videos else "No video key in .env (AGNES_API_KEY or HF_TOKEN)"},
+        "video": {"ready": bool(videos), "detail": f"{videos[0]['label']} ready" if videos else "No video key in .env (HF_TOKEN or AGNES_API_KEY, both free)"},
         "publisher": {"ready": n > 0, "detail": (f"{n} account{'s' if n != 1 else ''} connected" + ("" if live else " · test mode"))
                       if n else "Connect an account on Integrations"},
         "platforms": {p: p in have for p in PLATFORMS},
@@ -718,6 +741,9 @@ def _options(raw: str) -> dict | None:
         raise HTTPException(400, "The image and video choice could not be read. Reload the page.")
 
 
+HOURLY_POSTS = 20       # new posts of one user in one hour, against a page or a script that runs wild. The real limits are on Daily limits
+
+
 def _start_job(user: dict, *, instruction: str, prompt: str, content_type: str, model: str, post_format: str, image_model: str, video_model: str, brand_id: str,
                tpl: int | None, plan: dict, track: str, planned, need_images: int, uploads: list, lessons: list[str] | None = None, recipe: dict | None = None) -> dict:
     """Saves the new post, takes today's credits and puts it in the line of the agent."""
@@ -725,15 +751,16 @@ def _start_job(user: dict, *, instruction: str, prompt: str, content_type: str, 
         # One new post of a user at a time, so two clicks in the same moment cannot both pass the checks below
         conn.execute("SELECT pg_advisory_xact_lock(7301, %s)", (user["id"],))
         recent = conn.execute(
-            "SELECT COUNT(*) AS n FROM content_jobs WHERE owner_id=%s AND created_at > clock_timestamp() - INTERVAL '1 hour'",
+            "SELECT COUNT(*) AS n FROM content_jobs WHERE owner_id=%s AND status<>'failed' AND created_at > clock_timestamp() - INTERVAL '1 hour'",
             (user["id"],),
         ).fetchone()["n"]
-        if recent >= 10:
-            raise HTTPException(429, "Too many jobs this hour. Try again later.")
+        if recent >= HOURLY_POSTS:                      # a failed post does not count: it is not the user's fault
+            raise HTTPException(429, f"You made {recent} posts in the last hour. Wait a little and try again.")
         # brands.py adds a line with the business name to the saved text, so that line is allowed after the same words
         twin = conn.execute("SELECT id FROM content_jobs WHERE owner_id=%s AND status='generating' AND created_at > NOW() - "
-                            "INTERVAL '10 minutes' AND post_format=%s AND (instruction=%s OR starts_with(instruction, %s))",
-                            (user["id"], post_format, instruction, instruction + "\nThis post is for ")).fetchone()
+                            "INTERVAL '10 minutes' AND post_format=%s AND (instruction=%s OR starts_with(instruction, %s)) "
+                            "AND COALESCE(media_options->'recipe'->'from'->>'idea', '')=%s",
+                            (user["id"], post_format, instruction, instruction + "\nThis post is for ", ((recipe or {}).get("from") or {}).get("idea", ""))).fetchone()
         if twin:      # a double click, or the same request sent again: never pay twice for it
             raise HTTPException(409, f"The agent is already making this post ({post_code(twin['id'])}). Wait until it is ready.")
         job = conn.execute(
@@ -850,12 +877,25 @@ class ImproveIn(BaseModel):
     ids: list[str] = Field(default_factory=list, max_length=10)
 
 
-class RestyleIn(BaseModel):
-    id: str = Field(max_length=10)
-    post_format: str = Field(max_length=20)
-    voice_lang: str = Field("", max_length=5)          # "" = no voice-over
-    seconds: int = 10
-    captions: bool = True
+class AgainIn(BaseModel):
+    from_pictures: bool = False
+
+
+@app.post("/api/jobs/{job_id}/again")
+def make_again(job_id: int, body: AgainIn, user=Depends(require_user)):
+    """A post that failed or was stopped is made again with one click. from_pictures: the user chose a video of moving pictures, which needs no video service."""
+    if get_job_or_404(job_id, user)["owner_id"] != user["id"]:
+        raise HTTPException(403, "Only the author can do this.")
+    business.guard_simple(user, "generate")
+    with pool.connection() as conn:
+        full = conn.execute("SELECT * FROM content_jobs WHERE id=%s", (job_id,)).fetchone()
+    if full["status"] != "failed":
+        raise HTTPException(409, "Only a post that was not finished can be made again.")
+    options = full["media_options"] or {}
+    out = _again(full, user, full["post_format"] or "", options, options.get("lessons") or [], options.get("recipe"), "slideshow" if body.from_pictures else "")
+    with pool.connection() as conn:
+        audit(conn, user["id"], "job_again", out["id"], {"from": job_id, "from_pictures": body.from_pictures})
+    return out
 
 
 @app.post("/api/viral/{job_id}/remake")
@@ -871,31 +911,26 @@ def viral_remake(job_id: int, body: ImproveIn, user=Depends(require_user)):
 
 
 @app.post("/api/viral/{job_id}/restyle")
-def viral_restyle(job_id: int, body: RestyleIn, user=Depends(require_user)):
-    """A new post about the same subject, made the way ONE famous post is made (viral_style.py). The old post stays as it is."""
+def viral_restyle(job_id: int, body: ImproveIn, user=Depends(require_user)):
+    """One click on "Make in this style": a new post with its own post id starts at once. The subject, the voice and the length are the ones of the old post,
+    the way of filming, the hashtags, the keywords and the SEO words come from the ticked viral ideas (viral_style.py). The old post stays as it is."""
     full, row = _viral_source(job_id, user)
-    idea = next((i for i in row["ideas"] if i.get("id") == body.id), None)
-    style = row["styles"].get(body.id) or {}
-    if not idea or style.get("status") != "ready":
-        raise HTTPException(409, "Wait until the agent has watched this post.")
-    if body.post_format not in ("image", "carousel", "reel", "short", "video"):
-        raise HTTPException(400, "Choose what to make first.")
-    if body.voice_lang and body.voice_lang not in media_langs():
-        raise HTTPException(400, "Choose one of the voice languages in the list.")
-    is_video = body.post_format in ("reel", "short", "video")
-    old = full["media_options"] or {}
-    options = {"images": 0 if is_video else ((int(old.get("images") or 0) if int(old.get("images") or 0) > 1 else 3) if body.post_format == "carousel" else 1), "video": is_video,
-               "seconds": body.seconds, "sound": is_video, "voice": is_video and bool(body.voice_lang), "voice_lang": body.voice_lang, "captions": is_video and body.captions,
-               "style": "scenes", "track": "", "aspect": old.get("aspect") or ""}
-    out = _again(full, user, body.post_format, options, viral.viral_study.lessons_for({}, [idea]), viral.viral_style.recipe_for(style, idea))
+    ideas = [i for x in body.ids for i in row["ideas"] if i.get("id") == x]
+    if not ideas:
+        raise HTTPException(400, "Tick at least one viral idea.")
+    old, famous = full["media_options"] or {}, viral_style.best_post(ideas[0])
+    kind = full["post_format"] if full["post_format"] in ("reel", "short", "video") else viral_style.kind_of(famous) if famous else full["post_format"] or "reel"
+    is_video = kind in ("reel", "short", "video")
+    count = int(old.get("images") or 0)
+    options = {"images": 0 if is_video else (count if count > 1 else 3) if kind == "carousel" else 1, "video": is_video,
+               "seconds": old.get("seconds") or media.default_seconds(), "sound": is_video, "voice": is_video and bool(old.get("voice") and old.get("voice_lang")),
+               "voice_lang": old.get("voice_lang") or "", "captions": is_video and old.get("captions") is not False, "style": "scenes", "track": "",
+               "aspect": old.get("aspect") or "" if kind == full["post_format"] else ""}
+    recipe = viral_style.one_click(job_id, ideas, row["styles"].get(ideas[0]["id"]) or {})
+    out = _again(full, user, kind, options, viral.viral_study.lessons_for(row, ideas), recipe)
     with pool.connection() as conn:
-        audit(conn, user["id"], "viral_restyled", out["id"], {"from": job_id, "idea": body.id})
-    return out
-
-
-def media_langs() -> dict:
-    import studio_tools
-    return studio_tools.VOICE_LANGS
+        audit(conn, user["id"], "viral_restyled", out["id"], {"from": job_id, "ideas": [i["id"] for i in ideas]})
+    return {**out, "post_code": post_code(out["id"])}
 
 
 def _viral_source(job_id: int, user: dict) -> tuple[dict, dict]:
@@ -913,7 +948,7 @@ def _viral_source(job_id: int, user: dict) -> tuple[dict, dict]:
     return full, row
 
 
-def _again(full: dict, user: dict, post_format: str, options: dict, lessons: list[str], recipe: dict | None = None) -> dict:
+def _again(full: dict, user: dict, post_format: str, options: dict, lessons: list[str], recipe: dict | None = None, video_model: str = "") -> dict:
     """Starts a new post from the words, the attachments and the business of an earlier one."""
     words = (full["user_prompt"] or "").strip() or full["instruction"]
     plan = media.plan_media(words, post_format, {**options, "edited": True} if options else None)
@@ -921,14 +956,14 @@ def _again(full: dict, user: dict, post_format: str, options: dict, lessons: lis
         plan["voice_lang"] = options["voice_lang"]
     if plan["images"] and not media.image_chain(full["image_model"] or "auto"):
         raise HTTPException(409, "No image service is ready yet. Please tell your admin.")
-    if plan["video"] and not (media.video_chain(full["video_model"] or "auto") and media.ffmpeg_path()):
+    if plan["video"] and not (media.video_chain(video_model or full["video_model"] or "auto") and media.ffmpeg_path()):
         raise HTTPException(409, "Real AI videos are not switched on yet. Please tell your admin.")
     instruction = re.sub(r"(Post type chosen on screen: )[^\n]*", lambda m: f"{m[1]}{media.FORMATS.get(post_format, 'Post')}.", full["instruction"])
     folder = media_store.folder(STORAGE_DIR / "uploads" / f"job_{full['id']}")
     uploads = [(p.suffix.lower(), p.read_bytes()) for p in sorted(folder.iterdir()) if p.is_file()] if folder.is_dir() else []
     limits.check_can_create(pool, user, new_upload_bytes=sum(len(d) for _, d in uploads), with_video_hint=plan["video"])
     out = _start_job(user, instruction=instruction, prompt=full["user_prompt"] or "", content_type=full["content_type"], model=full["model_choice"] or "auto",
-                     post_format=post_format, image_model=full["image_model"] or "auto", video_model=full["video_model"] or "auto", brand_id="auto",
+                     post_format=post_format, image_model=full["image_model"] or "auto", video_model=video_model or full["video_model"] or "auto", brand_id="auto",
                      tpl=None, plan=plan, track=options.get("track", ""), planned=None, need_images=plan["images"], uploads=uploads, lessons=lessons, recipe=recipe)
     if full["brand_ids"]:
         with pool.connection() as conn:
@@ -981,7 +1016,8 @@ def read_job(job_id: int, user=Depends(current_user)):
     with pool.connection() as conn:
         line = worker.place_in_line(conn, job_id) if job["gen_state"] == "queued" else 0
         usual = _usual_seconds(conn, job) if job["status"] == "generating" else None
-    return {**job, "usual_seconds": usual, "steps": steps, "assets": assets, "waiting_before": line, "needs_selection": _needs_choice(job, assets)}
+    options = job["media_options"] or {}
+    return {**job, "from_viral": bool(options.get("recipe") or options.get("lessons")), "usual_seconds": usual, "steps": steps, "assets": assets, "waiting_before": line, "needs_selection": _needs_choice(job, assets)}
 
 
 def _usual_seconds(conn, job: dict) -> int | None:
@@ -1260,6 +1296,35 @@ def publish_now(job_id: int, user=Depends(current_user)):
         worker.queue_publish(conn, job_id)
     worker.WAKE_PUB.set()
     return {"ok": True}
+
+@app.get("/api/jobs/{job_id}/checks")
+def ready_checks(job_id: int, user=Depends(current_user)):
+    """What will happen on every connected account, before anything is sent, approved or posted."""
+    get_job_or_404(job_id, user)
+    with pool.connection() as conn:
+        return {"checks": publisher.checks(conn, job_id)}
+
+
+@app.get("/api/good-times")
+def good_times(job_id: int = 0, day: str = "", user=Depends(require_user)):
+    """The next free times that are good for this kind of post. Times that already have a post, and two hours around them, are left out."""
+    kind = ""
+    if job_id:
+        kind = agent.kind_of(pool, get_job_or_404(job_id, user))
+    now = worker.now_local()
+    try:
+        start = datetime.fromisoformat(day).replace(tzinfo=now.tzinfo) if day else now
+    except ValueError:
+        raise HTTPException(400, "The day must look like 2026-12-31.")
+    with pool.connection() as conn:
+        if not kind:
+            row = conn.execute("SELECT b.business_type FROM users u JOIN admin_businesses b ON b.id=u.business_id WHERE u.userid=%s", (user["id"],)).fetchone()
+            kind = row["business_type"] if row else ""
+        taken = [r["scheduled_at"].astimezone(now.tzinfo) for r in conn.execute(
+            "SELECT scheduled_at FROM content_jobs WHERE owner_id=%s AND id<>%s AND scheduled_at > NOW() - INTERVAL '3 hours' AND status IN "
+            "('generating','draft','rejected','pending_approval','approved')", (user["id"], job_id)).fetchall()]
+    return {"times": [t.isoformat() for t in craft.next_times(kind, taken, max(now, start))]}
+
 
 CAN_PLAN = ("draft", "rejected", "pending_approval", "approved")
 

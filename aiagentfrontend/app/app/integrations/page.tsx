@@ -52,7 +52,10 @@ const TILES: Record<string, { Icon: LucideIcon; cls: string }> = {
 };
 const ACT_TEXT: Record<string, string> = {
   plan_content: "Request understood", write_copy: "Copy and hashtags written", generate_image: "Image generated",
-  generate_video: "AI video generated", submit_for_approval: "Draft ready", agent_error: "Agent error",
+  generate_video: "AI video generated", submit_for_approval: "Draft ready", agent_error: "Post stopped",
+};
+const NOT_DONE: Record<string, string> = {
+  plan_content: "Request not understood", write_copy: "Copy not written", generate_image: "Image not made", generate_video: "AI video not made", submit_for_approval: "Draft not finished",
 };
 
 function Tile({ item, size = 48 }: { item: Item; size?: number }) {
@@ -471,7 +474,7 @@ export default function IntegrationsPage() {
             {acts.slice(0, 6).map((a, n) => (
               <div key={n} className="flex items-center gap-2 border-b border-violet-400/10 pb-2 text-sm last:border-0">
                 {a.status === "done" ? <CircleCheck className="h-5 w-5 shrink-0 text-emerald-400" /> : <CircleX className="h-5 w-5 shrink-0 text-red-400" />}
-                <div className="min-w-0 flex-1"><div className="truncate">{ACT_TEXT[a.tool_name] ?? a.tool_name}</div><div className="truncate text-xs text-violet-200/60">{a.title}</div></div>
+                <div className="min-w-0 flex-1"><div className="truncate">{(a.status === "done" ? "" : NOT_DONE[a.tool_name]) || (ACT_TEXT[a.tool_name] ?? a.tool_name)}</div><div className="truncate text-xs text-violet-200/60">{a.title}</div></div>
                 <span className="shrink-0 text-[11px] text-violet-200/60">{new Date(a.created_at).toLocaleString("en-GB", { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" })}</span>
               </div>
             ))}

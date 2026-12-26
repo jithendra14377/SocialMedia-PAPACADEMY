@@ -22,13 +22,12 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 
 import httpx
+import brain
 import business
 import viral_study
-import viral_style
 from fastapi import APIRouter, Depends, HTTPException
-from openai import OpenAI
 from psycopg.types.json import Jsonb
-from pydantic import BaseModel, Field
+from pydantic import BaseModel
 
 from agent import PLATFORMS, awake_brains, tired
 from social_oauth import access_token, graph_version
@@ -56,7 +55,7 @@ def ask_json(system: str, user: str) -> dict:
     for b in awake_brains():
         for m in b["models"]:
             try:
-                c = OpenAI(api_key=b["key"], base_url=b["url"], timeout=60.0, max_retries=1)
+                c = brain.client(b, 60.0, 1)
                 r = c.chat.completions.create(model=m, temperature=0.4, messages=[
                     {"role": "system", "content": system}, {"role": "user", "content": user}])
                 text = (r.choices[0].message.content or "").strip()
@@ -474,10 +473,6 @@ class ApplyIn(BaseModel):
     ids: list[str]
 
 
-class StyleIn(BaseModel):
-    id: str = Field(max_length=10)
-
-
 def build_router(pool, require_user, audit) -> APIRouter:
     r = APIRouter()
 
@@ -507,7 +502,7 @@ def build_router(pool, require_user, audit) -> APIRouter:
             row = {**row, "elapsed": max(0, int((_now() - row["updated_at"]).total_seconds()))}
         if viral_study.stuck(row["study"]):
             row = {**row, "study": {"status": "failed", "error": "The posts could not be studied right now. Press Study again."}}
-        return {**row, "styles": {k: {"status": "failed", "error": "That took too long. Please try again."} if viral_study.stuck(v) else v for k, v in row["styles"].items()}}
+        return row
 
     @r.post("/api/viral/{job_id}/start")
     def viral_start(job_id: int, refresh: bool = False, user=Depends(require_user)):
@@ -544,23 +539,6 @@ def build_router(pool, require_user, audit) -> APIRouter:
         with pool.connection() as conn:
             conn.execute("UPDATE viral_research SET study=%s WHERE job_id=%s", (Jsonb({"status": "running", "at": _now().isoformat()}), job_id))
         QUEUE.submit(viral_study.study, pool, job_id, body.ids[:3])
-        return {"status": "running"}
-
-    @r.post("/api/viral/{job_id}/style")
-    def viral_way(job_id: int, body: StyleIn, user=Depends(require_user)):
-        """Watches ONE famous post and writes down how it is made, with a plan for the user's own subject."""
-        business.guard_simple(user, "generate")
-        own_job(job_id, user)
-        row = read(job_id)
-        idea = next((i for i in row["ideas"] if i.get("id") == body.id), None) if row and row["status"] == "ready" else None
-        if not idea:
-            raise HTTPException(409, "The viral search has not finished yet.")
-        now = row["styles"].get(body.id) or {}
-        if now.get("status") == "ready" or (now.get("status") == "running" and not viral_study.stuck(now)):
-            return {"status": now["status"]}
-        if sum(1 for v in row["styles"].values() if v.get("status") == "running" and not viral_study.stuck(v)) >= 3:
-            raise HTTPException(429, "The agent is already watching 3 posts. Please wait a moment.")
-        viral_style.start(pool, job_id, idea)
         return {"status": "running"}
 
     @r.post("/api/viral/{job_id}/apply")

@@ -13,7 +13,6 @@ Everything waits in the database, so nothing is lost when the backend stops. Whe
 a database lock makes sure that only one of them does this work.
 """
 import os
-import re
 import threading
 import time
 from datetime import date, datetime, timedelta
@@ -33,7 +32,6 @@ LEADER_LOCK = 7401122
 CLAIM_LOCK = 7401121
 NEXT_DAY_HOUR = 9                 # a post over today's limit goes out tomorrow at 9:00
 MAX_AUTO_TRIES = 3
-TRY_AGAIN = re.compile(r"HTTP 429|rate.?limit|too many requests|ConnectError|ConnectTimeout|temporarily unavailable", re.I)
 
 POOL = None
 LEADER = threading.Event()        # set while this copy of the backend may do the work
@@ -171,20 +169,20 @@ def _publish_one(job: dict) -> None:
     with POOL.connection() as conn:
         aid = conn.execute("SELECT adminid FROM users WHERE userid=%s", (uid,)).fetchone()["adminid"]
         if not daily.take_publish(conn, uid, aid, jid):
-            t = now_local() + timedelta(days=1)
-            t = t.replace(hour=NEXT_DAY_HOUR, minute=0, second=0, microsecond=0)
+            day = daily.next_publish_day(conn, uid, aid)
+            t = now_local().replace(year=day.year, month=day.month, day=day.day, hour=NEXT_DAY_HOUR, minute=0, second=0, microsecond=0)
             conn.execute("UPDATE content_jobs SET pub_state='queued', pub_after=%s, pub_attempts=0 WHERE id=%s", (t, jid))
             notify(conn, "user", uid, "posted", "pending", jid,
-                   f"POST ID: {post_code(jid)} is approved, but today's posting limit is used up. "
+                   f"POST ID: {post_code(jid)} is approved, but the posting limit is used up for now. "
                    f"It will be posted by itself on {t:%d-%m-%Y} at {t:%H:%M}.")
             return
-    out = publish_job(POOL, jid)
+    out = publish_job(POOL, jid, only_busy=job["pub_attempts"] > 1)
     with POOL.connection() as conn:
         if not out["ok"]:
             daily.refund_publish(conn, jid)
         retry = get_system(POOL)["automation"].get("auto_retry", True) and \
             (get_workspace(POOL).get("automation") or {}).get("auto_reschedule", True)
-        if out["bad"] and retry and job["pub_attempts"] < MAX_AUTO_TRIES and all(TRY_AGAIN.search(e) for e in out["errors"]):
+        if out["again"] and retry and job["pub_attempts"] < MAX_AUTO_TRIES:
             conn.execute("UPDATE content_jobs SET pub_state='queued', pub_after=NOW() + make_interval(mins => %s) WHERE id=%s",
                          (10 * job["pub_attempts"], jid))    # the platform was only busy: try the failed ones again
 
@@ -307,13 +305,13 @@ def morning_mails() -> None:
 
 # ---------------- starting, and carrying on after a stop ----------------
 def recover() -> None:
-    """After a crash or a restart: unfinished posts are made again (once), unfinished posting is never repeated by itself."""
+    """After a crash or a restart: unfinished posts are made again (up to three times, because .env is often changed several times in a row), unfinished posting is never repeated by itself."""
     mine = list(ACTIVE) or [0]
     with POOL.connection() as conn:
         conn.execute("UPDATE job_steps SET status='failed', output='{\"error\": \"The backend stopped here. Trying again.\"}'::jsonb "
                      "WHERE status='running' AND job_id IN (SELECT id FROM content_jobs WHERE gen_state='running' AND NOT (id = ANY(%s)))", (mine,))
         conn.execute("UPDATE content_jobs SET gen_state='queued' WHERE status='generating' AND gen_state='running' "
-                     "AND gen_attempts < 2 AND NOT (id = ANY(%s))", (mine,))
+                     "AND gen_attempts < 4 AND NOT (id = ANY(%s))", (mine,))
         dead = conn.execute("UPDATE content_jobs SET gen_state='done', status='failed', gen_finished_at=NOW(), updated_at=NOW() WHERE status='generating' "
                             "AND NOT (id = ANY(%s)) AND (gen_state IS NULL OR gen_state IN ('running','done')) "
                             "AND updated_at < NOW() - INTERVAL '1 minute' RETURNING id", (mine,)).fetchall()

@@ -52,16 +52,7 @@ export function GoogleG() {
   );
 }
  
-export function MicrosoftLogo() {
-  return (
-    <svg width="22" height="22" viewBox="0 0 23 23" aria-hidden="true">
-      <rect width="11" height="11" fill="#f25022" />
-      <rect x="12" width="11" height="11" fill="#7fba00" />
-      <rect y="12" width="11" height="11" fill="#00a4ef" />
-      <rect x="12" y="12" width="11" height="11" fill="#ffb900" />
-    </svg>
-  );
-}
+
  
  
 export function AuthShell({ children }: { children: ReactNode }) {

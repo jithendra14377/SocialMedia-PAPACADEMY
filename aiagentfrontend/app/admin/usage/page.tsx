@@ -50,12 +50,12 @@ export default function UsagePage() {
       <ErrorNote text={error} />
  
       <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-5">
-        <Kpi icon={Cpu} label="AI Content Generated" value={num(d.kpi.content)} delta={d.kpi.content_delta} spark={d.series.content} />
-        <Kpi icon={Video} label="Videos Generated" value={num(d.kpi.video)} delta={d.kpi.video_delta} spark={d.series.video} color={PAP.blue} />
-        <Kpi icon={Webhook} label="API Requests" value={compact(d.kpi.api)} delta={d.kpi.api_delta} spark={d.series.api} color={PAP.gold} />
-        <Kpi icon={HardDrive} label="Storage Used" value={bytes(d.kpi.storage_bytes)} color={PAP.mint}
+        <Kpi icon={Cpu} label="AI Content Generated" href="/admin/moderation" value={num(d.kpi.content)} delta={d.kpi.content_delta} spark={d.series.content} />
+        <Kpi icon={Video} label="Videos Generated" href="/admin/moderation" value={num(d.kpi.video)} delta={d.kpi.video_delta} spark={d.series.video} color={PAP.blue} />
+        <Kpi icon={Webhook} label="API Requests" href="/admin/audit" value={compact(d.kpi.api)} delta={d.kpi.api_delta} spark={d.series.api} color={PAP.gold} />
+        <Kpi icon={HardDrive} label="Storage Used" href="/admin/settings" value={bytes(d.kpi.storage_bytes)} color={PAP.mint}
           sub={<div className="space-y-1"><Meter used={d.kpi.storage_bytes} limit={storageLimit} /><span className="text-xs text-violet-200/65">of {d.kpi.storage_quota_gb} GB platform storage</span></div>} />
-        <Kpi icon={Network} label="Workflow Runs" value={num(d.kpi.workflows)} delta={d.kpi.workflows_delta} spark={d.series.workflows} color={PAP.amber} />
+        <Kpi icon={Network} label="Workflow Runs" href="/admin/workflows" value={num(d.kpi.workflows)} delta={d.kpi.workflows_delta} spark={d.series.workflows} color={PAP.amber} />
       </div>
  
       <div className="grid gap-4 xl:grid-cols-[1.5fr_1fr]">

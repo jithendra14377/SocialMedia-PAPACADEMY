@@ -6,6 +6,7 @@ import { api } from "@/lib/api";
 import type { PostType } from "@/lib/postTypes";
 import { newPostForm, type Kit } from "./ContentExtras";
 import { Dialog } from "./Dialog";
+import { GoodTimes } from "./GoodTimes";
 import { MediaPlan, needsVoiceLanguage, type Plan } from "./MediaPlan";
 import { PostTypePicker } from "./PostTypePicker";
 
@@ -84,6 +85,7 @@ export function PlanDialog({ day, posts, kit, first, onClose, onDone }: {
           <select value={place} onChange={(e) => setPlace(e.target.value)} className="sf-input mt-1 h-10 w-full">{PLACES.map(([k, l]) => <option key={k} value={k}>{l}</option>)}</select>
         </label>
       </div>
+      <GoodTimes jobId={mode === "old" ? id : 0} day={date > dayKey(new Date()) ? date : ""} onPick={(d) => { setDate(dayKey(d)); setTime(`${pad(d.getHours())}:${pad(d.getMinutes())}`); }} />
       {err && <p role="alert" className="mt-3 rounded-lg bg-red-500/15 px-3 py-2 text-sm text-red-300">{err}</p>}
       <div className="mt-5 flex justify-end gap-2">
         <button type="button" onClick={onClose} className="rounded-xl border border-violet-400/40 px-4 py-2 text-sm hover:bg-white/10">Cancel</button>

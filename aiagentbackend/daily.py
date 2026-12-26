@@ -1,6 +1,6 @@
-"""Daily limits and credits (Part E).
+"""Limits and credits for a day, a week and a month.
 
-Making and posting are counted apart. Each kind has its own daily number per user:
+Making and posting are counted apart. Each kind has its own numbers per user:
     draft    a new post the agent makes            image / video   pictures and videos the AI makes
     submit   a post sent to the admin              publish         a post that goes out to social media
 
@@ -12,15 +12,20 @@ How a credit moves (table usage_ledger):
     4. Sending the same post again after the admin revoked it does not use a second "submit" on that day.
     5. A post that fails on every platform gives its "publish" back.
 
-Who sets the numbers: the Super Admin, on Super Admin > Limits & Credits. The order is
-    everybody's numbers  <  one admin's team  <  one user.          -1 means no limit.
-One more brake protects the whole app: all images and videos per day.
-A day is one calendar day in India (00:00:00 to 23:59:59), the same day the reports use.
+Who sets the numbers: the app itself, from the picture and video models that are switched on (costs.py). The Super Admin can write another number for
+each of them on Super Admin > Limits & Credits. The order is
+    automatic  <  the Super Admin's number for everybody  <  one admin's team  <  one user.          -1 means no limit.
+One more brake protects the whole app: all images and videos together.
+A day is one calendar day in India (00:00:00 to 23:59:59), the same day the reports use. A week starts on Monday, a month on the 1st.
 """
+import time
+from datetime import timedelta
+
 from fastapi import APIRouter, Depends, HTTPException
 from psycopg.types.json import Jsonb
 
 import business
+import costs
 from accounts import admin_id_of, is_super
 from settings_mail import get_system, save_system
 
@@ -31,17 +36,80 @@ TEAM_KEYS = {"image": "team_images", "video": "team_videos"}
 APP_KEYS = {"image": "app_images", "video": "app_videos"}
 WORDS = {"draft": "new posts", "image": "AI images", "video": "AI videos", "submit": "posts sent for approval",
          "publish": "published posts"}
-KEY_LABELS = {
+NAMES = {
     "user_drafts": "New posts per user", "user_images": "AI images per user", "user_videos": "AI videos per user",
     "user_submits": "Posts a user can send for approval", "user_publishes": "Posts published per user",
     "team_images": "AI images for one admin's whole team", "team_videos": "AI videos for one admin's whole team",
     "app_images": "AI images for the whole app", "app_videos": "AI videos for the whole app",
 }
+PERIODS = costs.PERIODS
+KEY_LABELS = {costs.key(k, p): f"{label}, in one {p}" for k, label in NAMES.items() for p in PERIODS}
+OLD = {"user_drafts": 8, "user_images": 15, "user_videos": 3, "user_submits": 5, "user_publishes": 5,
+       "team_images": 100, "team_videos": 15, "app_images": 1000, "app_videos": 100}      # the fixed numbers of earlier versions
+AGAIN = {"day": "It starts again at midnight (India time).", "week": "It starts again on Monday.", "month": "It starts again on the 1st of next month."}
+THIS = {"day": "today's", "week": "this week's", "month": "this month's"}
 LOCK = 7401120   # one short lock, so two requests can't both take the last credit
 
 
+_auto: dict = {"at": 0.0, "for": None, "value": None}
+
+
+def by_hand(system: dict) -> dict:
+    """The numbers that the Super Admin wrote. A number from an earlier version counts when it is not the old fixed one."""
+    old = {k: v for k, v in (system.get("daily") or {}).items() if k in OLD and v != OLD[k]}
+    return {k: v for k, v in {**old, **(system.get("limits") or {})}.items() if k in KEY_LABELS and v is not None}
+
+
+def budget(system: dict) -> float:
+    try:
+        return max(0.0, float(system.get("budget", costs.BUDGET)))
+    except (TypeError, ValueError):
+        return costs.BUDGET
+
+
+def planned(system: dict) -> dict:
+    """For how many people the Super Admin wants the numbers to be ready. 0 = only the people who are there now."""
+    out = {}
+    for who in ("users", "admins"):
+        try:
+            out[who] = max(0, int(system.get(f"plan_{who}") or 0))
+        except (TypeError, ValueError):
+            out[who] = 0
+    return out
+
+
+def automatic(pool=None) -> tuple[dict, dict]:
+    """The numbers that follow from the models that are switched on, their prices, the budget and the number of people (see costs.py)."""
+    pool = pool or business.POOL
+    system = get_system(pool)
+    money, plan = budget(system), planned(system)
+    if _auto["value"] is None or time.time() - _auto["at"] > 60 or _auto["for"] != (money, plan):
+        with pool.connection() as conn:
+            n = conn.execute("SELECT (SELECT COUNT(*) FROM users WHERE status='active') AS users, (SELECT COUNT(*) FROM admins WHERE is_active) AS admins").fetchone()
+        many = {who: max(n[who], plan[who]) for who in plan}          # more people than planned: the real number counts
+        limits, why = costs.automatic(money, many["users"], many["admins"])
+        _auto.update(at=time.time(), value=(limits, {**why, **many, "now_users": n["users"], "now_admins": n["admins"], "budget": money}))
+        _auto["for"] = (money, plan)
+    return _auto["value"]
+
+
+def put_over(base: dict, new: dict) -> dict:
+    """New numbers over old ones. Who writes only a number for the day means it for the week and the month too, so those grow with it."""
+    out = {**base, **new}
+    for name in NAMES:
+        for p, times in (("day", {"week": 5, "month": 20}), ("week", {"month": 4})):
+            v = new.get(costs.key(name, p))
+            for longer, n in times.items():
+                k = costs.key(name, longer)
+                if v is not None and k not in new and out[k] >= 0:
+                    out[k] = -1 if v < 0 else max(out[k], v * n)
+    return out
+
+
 def policy(pool=None) -> dict:
-    return {k: v for k, v in get_system(pool or business.POOL)["daily"].items() if k in KEY_LABELS}
+    """Everybody's numbers: the automatic ones, and over them what the Super Admin wrote."""
+    pool = pool or business.POOL
+    return put_over(automatic(pool)[0], by_hand(get_system(pool)))
 
 
 def limits_for(conn, uid: int, aid: int | None) -> dict:
@@ -51,25 +119,34 @@ def limits_for(conn, uid: int, aid: int | None) -> dict:
     for scope in ("admin", "user"):
         for r in rows:
             if r["scope"] == scope:
-                out.update({k: v for k, v in (r["limits"] or {}).items() if k in out and v is not None})
+                out = put_over(out, {k: v for k, v in (r["limits"] or {}).items() if k in out and v is not None})
     return out
 
 
+def starts() -> dict:
+    """The first day of the running day, week (from Monday) and month."""
+    d = business.today_local()
+    return {"day": d, "week": d - timedelta(days=d.weekday()), "month": d.replace(day=1)}
+
+
 def _sum(conn, where: str, params: tuple) -> dict:
-    rows = conn.execute("SELECT kind, COALESCE(SUM(COALESCE(used, reserved)),0) AS n FROM usage_ledger "
-                        f"WHERE day=%s AND {where} GROUP BY kind", (business.today_local(), *params)).fetchall()
-    return {**{k: 0 for k in KINDS}, **{r["kind"]: int(r["n"]) for r in rows}}
+    """{period: {kind: number}}"""
+    s = starts()
+    n = "COALESCE(SUM(COALESCE(used, reserved)) FILTER (WHERE day >= %s),0)"
+    rows = conn.execute(f"SELECT kind, {n} AS day, {n} AS week, {n} AS month FROM usage_ledger WHERE day >= %s AND {where} GROUP BY kind",
+                        (s["day"], s["week"], s["month"], min(s.values()), *params)).fetchall()
+    return {p: {**{k: 0 for k in KINDS}, **{r["kind"]: int(r[p]) for r in rows}} for p in PERIODS}
 
 
 def used_by(conn, uid: int) -> dict:
     return _sum(conn, "user_id=%s", (uid,))
 
 
-def _stop(kind: str, limit: int, who: str = "you") -> HTTPException:
-    text = {"you": f"You reached today's limit of {limit} {WORDS[kind]}.",
-            "team": f"Your team reached today's limit of {limit} {WORDS[kind]}.",
-            "app": f"The app reached today's limit of {limit} {WORDS[kind]}."}[who]
-    return HTTPException(429, text + " It starts again at midnight (India time). Your admin can ask the Super Admin for more.")
+def _stop(kind: str, limit: int, period: str, who: str = "you") -> HTTPException:
+    text = {"you": f"You reached {THIS[period]} limit of {limit} {WORDS[kind]}.",
+            "team": f"Your team reached {THIS[period]} limit of {limit} {WORDS[kind]}.",
+            "app": f"The app reached {THIS[period]} limit of {limit} {WORDS[kind]}."}[who]
+    return HTTPException(429, f"{text} {AGAIN[period]} Your admin can ask the Super Admin for more.")
 
 
 def _check(conn, uid: int, aid: int | None, need: dict) -> None:
@@ -79,18 +156,28 @@ def _check(conn, uid: int, aid: int | None, need: dict) -> None:
     for kind, n in need.items():
         if not n:
             continue
-        cap = int(lim[USER_KEYS[kind]])
-        if cap >= 0 and mine[kind] + n > cap:
-            left = max(0, cap - mine[kind])
-            if n > 1 and left:
-                raise HTTPException(429, f"This post needs {n} {WORDS[kind]}, but you have {left} left today (limit {cap}). "
-                                         "Ask for fewer, or continue tomorrow.")
-            raise _stop(kind, cap)
-        for keys, used, who in ((TEAM_KEYS, team, "team"), (APP_KEYS, app, "app")):
-            if kind in keys and used is not None:
-                cap = int(lim[keys[kind]])
-                if cap >= 0 and used[kind] + n > cap:
-                    raise _stop(kind, cap, who)
+        for period in PERIODS:
+            cap = int(lim[costs.key(USER_KEYS[kind], period)])
+            if cap >= 0 and mine[period][kind] + n > cap:
+                left = max(0, cap - mine[period][kind])
+                if n > 1 and left:
+                    raise HTTPException(429, f"This post needs {n} {WORDS[kind]}, but you have {left} left {'today' if period == 'day' else 'this ' + period} (limit {cap}). "
+                                             f"Ask for fewer, or wait. {AGAIN[period]}")
+                raise _stop(kind, cap, period)
+            for keys, used, who in ((TEAM_KEYS, team, "team"), (APP_KEYS, app, "app")):
+                if kind in keys and used is not None:
+                    cap = int(lim[costs.key(keys[kind], period)])
+                    if cap >= 0 and used[period][kind] + n > cap:
+                        raise _stop(kind, cap, period, who)
+
+
+def next_publish_day(conn, uid: int, aid: int | None):
+    """The first day on which this user may post again."""
+    lim, used, s = limits_for(conn, uid, aid), used_by(conn, uid), starts()
+    full = lambda p: 0 <= int(lim[costs.key("user_publishes", p)]) <= used[p]["publish"]
+    if full("month"):
+        return (s["month"] + timedelta(days=32)).replace(day=1)
+    return s["week"] + timedelta(days=7) if full("week") else s["day"] + timedelta(days=1)
 
 
 def reserve(conn, uid: int, aid: int | None, job_id: int, images: int, videos: int) -> None:
@@ -105,12 +192,13 @@ def reserve(conn, uid: int, aid: int | None, job_id: int, images: int, videos: i
                          (business.today_local(), uid, aid, job_id, kind, n))
 
 
-def settle(conn, job_id: int, images: int, videos: int, failed: bool = False) -> None:
+def settle(conn, job_id: int, images: int, videos: int, failed: bool = False, dollars: dict | None = None) -> None:
     """The agent finished: count what was really made and give the rest back."""
     made = {"image": images, "video": videos, "draft": 0 if failed and not images and not videos else 1}
     for kind, n in made.items():
         conn.execute("UPDATE usage_ledger SET used=LEAST(reserved, %s), "
-                     "note=CASE WHEN %s < reserved THEN 'part given back' END WHERE job_id=%s AND kind=%s", (n, n, job_id, kind))
+                     "note=CASE WHEN %s < reserved THEN 'part given back' END, cost_usd=%s WHERE job_id=%s AND kind=%s",
+                     (n, n, (dollars or {}).get(kind, 0), job_id, kind))
 
 
 def take_submit(conn, uid: int, aid: int | None, job_id: int) -> None:
@@ -146,9 +234,11 @@ def refund_publish(conn, job_id: int) -> None:
 
 
 def mine(conn, uid: int, aid: int | None) -> list[dict]:
-    """The credit lines on the Content page and the dashboard."""
+    """The credit lines on the Content page and the dashboard: today, and the same for this week and this month."""
     lim, used = limits_for(conn, uid, aid), used_by(conn, uid)
-    return [{"kind": k, "label": WORDS[k][0].upper() + WORDS[k][1:], "used": used[k], "limit": int(lim[USER_KEYS[k]])} for k in KINDS]
+    cap = lambda k, p: int(lim[costs.key(USER_KEYS[k], p)])
+    return [{"kind": k, "label": WORDS[k][0].upper() + WORDS[k][1:], "used": used["day"][k], "limit": cap(k, "day"),
+             "week": {"used": used["week"][k], "limit": cap(k, "week")}, "month": {"used": used["month"][k], "limit": cap(k, "month")}} for k in KINDS]
 
 
 # ======================================================================================
@@ -211,14 +301,34 @@ def build_router(pool, current_user, audit) -> APIRouter:
                 "SELECT COUNT(*) FILTER (WHERE gen_state='queued') AS waiting, COUNT(*) FILTER (WHERE gen_state='running') AS making, "
                 "COUNT(*) FILTER (WHERE pub_state='queued') AS to_post, COUNT(*) FILTER (WHERE pub_state='running') AS posting, "
                 "COUNT(*) FILTER (WHERE status='approved' AND scheduled_at > NOW()) AS scheduled FROM content_jobs").fetchone()
-        return {"day": business.today_local().isoformat(), "labels": KEY_LABELS, "limits": policy(pool),
-                "today": app, "teams": teams, "users": users, "overrides": over, "queue": queue}
+        return {"day": business.today_local().isoformat(), "names": NAMES, "labels": KEY_LABELS, "limits": policy(pool),
+                "automatic": automatic(pool)[0], "basis": automatic(pool)[1], "own": by_hand(get_system(pool)), "budget": budget(get_system(pool)), "plan": planned(get_system(pool)),
+                "today": app["day"], "week": app["week"], "month": app["month"], "teams": teams, "users": users, "overrides": over, "queue": queue}
 
     @r.put("/api/super/limits")
     def save_limits(body: dict, user=Depends(need_super)):
+        """limits: the numbers the Super Admin wrote (a number that is left out is automatic). budget: dollars a month for the paid services.
+        plan_users, plan_admins: share the numbers for this many people (0 = the people who are there now)."""
         s = get_system(pool, fresh=True)
-        new = _clean(body, partial=False)
-        s["daily"] = {**s["daily"], **new}
+        new = {}
+        if "limits" in body:
+            s["limits"] = new = _clean(body["limits"] or {}, partial=True)
+            s.pop("daily", None)
+        if "budget" in body:
+            try:
+                s["budget"] = round(max(0.0, min(1_000_000.0, float(body["budget"]))), 2)
+            except (TypeError, ValueError):
+                raise HTTPException(400, "The budget must be a number.")
+            new = {**new, "budget": s["budget"]}
+        for k, word in (("plan_users", "users"), ("plan_admins", "admins")):
+            if k in body:
+                try:
+                    s[k] = int(body[k] or 0)
+                except (TypeError, ValueError):
+                    raise HTTPException(400, f"The number of {word} must be a whole number.")
+                if not 0 <= s[k] <= 1_000_000:
+                    raise HTTPException(400, f"The number of {word} must be between 0 and 1,000,000.")
+                new = {**new, k: s[k]}
         save_system(pool, s)
         with pool.connection() as conn:
             audit(conn, user["id"], "daily_limits_updated", None, new)
